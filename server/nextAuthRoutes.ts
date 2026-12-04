@@ -146,7 +146,7 @@ export function registerNextAuthRoutes(app: Express) {
         state,
       });
 
-      const url = `${ssoUrl}/api/auth/authorize?${params.toString()}`;
+      const url = `${ssoUrl}/sso/authorize?${params.toString()}`;
       res.json({ url, redirectUri, state });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to generate SSO URL' });
