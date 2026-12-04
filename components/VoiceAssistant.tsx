@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, PhoneOff } from 'lucide-react';
+import { X, PhoneOff, RefreshCw } from 'lucide-react';
 import type { RobotEmote, RobotState } from '../types';
 import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
 import NextoRobot3D from './NextoRobot3D';
@@ -38,6 +38,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const recognitionRef = useRef<any>(null);
   const nextStartTimeRef = useRef<number>(0);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
@@ -45,6 +46,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const monitorRafRef = useRef<number>(0);
   const appVolumeRef = useRef<number>(appVolume);
   const emotesRef = useRef<RobotEmote[]>(emotes);
+  const isFallbackRef = useRef<boolean>(false);
+  const isSpeakingRef = useRef<boolean>(false);
 
   useEffect(() => {
     emotesRef.current = emotes;
@@ -133,6 +136,17 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       cancelAnimationFrame(monitorRafRef.current);
       monitorRafRef.current = 0;
     }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current = null;
@@ -150,13 +164,19 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       wsRef.current = null;
     }
     if (audioContextRef.current) {
-      audioContextRef.current.close();
+      try {
+        audioContextRef.current.close();
+      } catch {
+        // ignore
+      }
       audioContextRef.current = null;
     }
     gainNodeRef.current = null;
     outputAnalyserRef.current = null;
     sourceNodeRef.current = null;
     nextStartTimeRef.current = 0;
+    isFallbackRef.current = false;
+    isSpeakingRef.current = false;
     setIsListening(false);
     setIsConnecting(false);
     setIsSpeaking(false);
@@ -165,25 +185,244 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     onVolumeChange?.(0);
   }, [onVolumeChange]);
 
+  // Fallback voice mode for environments without persistent WebSockets (e.g. Vercel Serverless)
+  const startWebSpeechFallback = useCallback(
+    (audioContext: AudioContext, stream: MediaStream) => {
+      isFallbackRef.current = true;
+      setIsConnecting(false);
+      setIsListening(true);
+      setError(null);
+
+      if (emotesRef.current.length > 0) {
+        setActiveEmote(emotesRef.current[0]);
+        setEmoteTriggerId((n) => n + 1);
+      }
+
+      // Visual volume meter from microphone stream
+      const source = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.5;
+      source.connect(analyser);
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const updateMicVolume = () => {
+        if (!audioContextRef.current || isSpeakingRef.current) {
+          monitorRafRef.current = requestAnimationFrame(updateMicVolume);
+          return;
+        }
+        analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          sum += dataArray[i];
+        }
+        const avg = sum / dataArray.length;
+        const volume = Math.min(100, Math.round((avg / 255) * 160));
+        setListeningVolume(volume);
+        onVolumeChange?.(volume);
+        monitorRafRef.current = requestAnimationFrame(updateMicVolume);
+      };
+      monitorRafRef.current = requestAnimationFrame(updateMicVolume);
+
+      const SpeechRecognitionClass =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+      if (!SpeechRecognitionClass) {
+        setError('Voice assistant connected, but Speech Recognition is not supported on this browser. Try Chrome or Safari.');
+        return;
+      }
+
+      const recognition = new SpeechRecognitionClass();
+      recognition.continuous = true;
+      recognition.interimResults = false;
+      recognition.lang = 'bn-BD';
+      recognitionRef.current = recognition;
+
+      const speakText = (text: string) => {
+        if (!window.speechSynthesis) return;
+        window.speechSynthesis.cancel();
+
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+        setIsListening(false);
+        setSpeakingVolume(55);
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 1.05;
+        utterance.pitch = 1.1;
+        utterance.volume = appVolumeRef.current / 100;
+
+        utterance.onend = () => {
+          isSpeakingRef.current = false;
+          setIsSpeaking(false);
+          setSpeakingVolume(0);
+          setIsListening(true);
+          try {
+            recognition.start();
+          } catch {
+            // ignore
+          }
+        };
+
+        utterance.onerror = () => {
+          isSpeakingRef.current = false;
+          setIsSpeaking(false);
+          setSpeakingVolume(0);
+          setIsListening(true);
+        };
+
+        window.speechSynthesis.speak(utterance);
+      };
+
+      const askNexto = async (userTranscript: string) => {
+        if (!userTranscript.trim()) return;
+        setIsListening(false);
+        setIsSpeaking(true);
+        setSpeakingVolume(25);
+
+        try {
+          const res = await fetch('/api/chat/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: userTranscript, history: [] }),
+          });
+
+          if (!res.ok || !res.body) {
+            throw new Error(`Server returned status ${res.status}`);
+          }
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let fullReply = '';
+          let buffer = '';
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const jsonStr = trimmed.slice(5).trim();
+              if (!jsonStr) continue;
+              const evt = JSON.parse(jsonStr) as { text?: string };
+              if (evt.text) fullReply += evt.text;
+            }
+          }
+
+          const cleanReply = fullReply.replace(/[*#`_]/g, '').trim();
+          if (cleanReply) {
+            speakText(cleanReply);
+          } else {
+            isSpeakingRef.current = false;
+            setIsSpeaking(false);
+            setIsListening(true);
+          }
+        } catch (err) {
+          console.error('Fallback voice error:', err);
+          isSpeakingRef.current = false;
+          setIsSpeaking(false);
+          setIsListening(true);
+        }
+      };
+
+      recognition.onresult = (event: any) => {
+        const lastIndex = event.results.length - 1;
+        const transcript = event.results[lastIndex][0].transcript;
+        if (transcript && !isSpeakingRef.current) {
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
+          }
+          askNexto(transcript);
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        console.warn('Speech recognition warning:', e?.error);
+        if (e?.error === 'not-allowed') {
+          setError('Microphone access was denied. Please allow microphone permission in your browser.');
+        }
+      };
+
+      recognition.onend = () => {
+        if (!isSpeakingRef.current && isOpen && isFallbackRef.current) {
+          try {
+            recognition.start();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      try {
+        recognition.start();
+      } catch (err) {
+        console.warn('Recognition start error:', err);
+      }
+    },
+    [isOpen, onVolumeChange],
+  );
+
   const startSession = useCallback(async () => {
     try {
       setIsConnecting(true);
       setError(null);
 
+      // 1. Universal AudioContext initialization (without rigid sampleRate that crashes Safari)
       const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      const audioContext = new AudioContextClass({ sampleRate: 24000 });
+      if (!AudioContextClass) {
+        throw new Error('Web Audio is not supported in this browser.');
+      }
+
+      let audioContext: AudioContext;
+      try {
+        audioContext = new AudioContextClass();
+      } catch {
+        audioContext = new AudioContextClass({ sampleRate: 44100 });
+      }
       audioContextRef.current = audioContext;
       nextStartTimeRef.current = audioContext.currentTime;
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          sampleRate: 16000,
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      if (audioContext.state === 'suspended') {
+        try {
+          await audioContext.resume();
+        } catch (e) {
+          console.warn('AudioContext resume warning:', e);
+        }
+      }
+
+      // 2. Safe microphone request with progressive fallback
+      if (!navigator?.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone access is not supported in this browser or requires an HTTPS connection.');
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (firstErr: any) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err: any) {
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+            throw new Error('Microphone permission was denied. Please click the lock or mic icon in your browser address bar to allow microphone access, then click "Allow Microphone & Try Again".');
+          }
+          if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+            throw new Error('No microphone was found on your device.');
+          }
+          throw new Error(err?.message || 'Could not access your microphone.');
+        }
+      }
       mediaStreamRef.current = stream;
 
       const source = audioContext.createMediaStreamSource(stream);
@@ -216,12 +455,35 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       };
       monitorRafRef.current = requestAnimationFrame(monitorOutput);
 
+      // 3. Connect to WebSocket; if unavailable (such as on Vercel), smoothly activate fallback mode
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(voiceName)}`;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+      } catch {
+        startWebSpeechFallback(audioContext, stream);
+        return;
+      }
+
+      let streamingStarted = false;
+
+      const fallbackTimer = setTimeout(() => {
+        if (!streamingStarted && wsRef.current) {
+          console.log('WebSocket connection timed out, activating fallback mode.');
+          try {
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+          startWebSpeechFallback(audioContext, stream);
+        }
+      }, 3500);
 
       const startAudioStreaming = () => {
+        clearTimeout(fallbackTimer);
         setIsConnecting(false);
         setIsListening(true);
         if (emotesRef.current.length > 0) {
@@ -276,8 +538,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         processor.connect(audioContext.destination);
       };
 
-      let streamingStarted = false;
-
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as {
@@ -303,7 +563,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               try {
                 sourceNodeRef.current.stop();
               } catch {
-                // ignore already stopped source
+                // ignore
               }
             }
             nextStartTimeRef.current = audioContextRef.current?.currentTime || 0;
@@ -319,14 +579,26 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       };
 
       ws.onerror = () => {
-        setError('Voice connection error occurred.');
-        setIsConnecting(false);
+        clearTimeout(fallbackTimer);
+        if (!streamingStarted) {
+          console.log('WebSocket errored before ready, activating fallback mode.');
+          startWebSpeechFallback(audioContext, stream);
+        } else {
+          setError('Voice connection error occurred.');
+          setIsConnecting(false);
+        }
       };
 
       ws.onclose = () => {
-        setIsListening(false);
-        setIsSpeaking(false);
-        setIsConnecting(false);
+        clearTimeout(fallbackTimer);
+        if (!streamingStarted) {
+          console.log('WebSocket closed before ready, activating fallback mode.');
+          startWebSpeechFallback(audioContext, stream);
+        } else {
+          setIsListening(false);
+          setIsSpeaking(false);
+          setIsConnecting(false);
+        }
       };
     } catch (e) {
       console.error(e);
@@ -334,7 +606,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       setIsConnecting(false);
       stopSession();
     }
-  }, [playAudioChunk, voiceName, onVolumeChange, stopSession]);
+  }, [playAudioChunk, voiceName, onVolumeChange, stopSession, startWebSpeechFallback]);
 
   useEffect(() => {
     if (isOpen) {
@@ -420,8 +692,18 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           </div>
 
           {error && (
-            <div className="text-red-600 text-xs bg-red-50 border border-red-200 px-3 py-2 rounded-xl text-center">
-              {error}
+            <div className="space-y-2">
+              <div className="text-red-600 text-xs bg-red-50 border border-red-200 p-3 rounded-xl text-center space-y-1">
+                <p className="font-semibold">{error}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => startSession()}
+                className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+              >
+                <RefreshCw size={14} />
+                <span>Allow Microphone & Try Again</span>
+              </button>
             </div>
           )}
 

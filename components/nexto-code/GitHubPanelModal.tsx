@@ -45,6 +45,16 @@ interface GitHubConfigResponse {
   appCallbackUrl: string;
 }
 
+async function safeParseJson<T = any>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const text = await res.text().catch(() => '');
+    const cleanMsg = text.trim().slice(0, 160) || `Server error (${res.status})`;
+    throw new Error(cleanMsg);
+  }
+  return res.json();
+}
+
 const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   isOpen,
   initialTab = 'import',
@@ -106,7 +116,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         setPushBranch(linkedRepo.branch);
       }
       fetch('/api/github/config')
-        .then((r) => r.json())
+        .then((r) => safeParseJson<GitHubConfigResponse>(r))
         .then((data: GitHubConfigResponse) => {
           setConfig(data);
           if (!data.oauthReady && accounts.length === 0) {
@@ -114,7 +124,16 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           }
         })
         .catch(() => {
-          // ignore config fetch error
+          // Fallback gracefully so UI doesn't crash on serverless 404
+          setConfig({
+            clientId: 'Ov23liOJduMkCIWU262G',
+            oauthReady: false,
+            callbackUrl: `${window.location.origin}/api/github/callback`,
+            appCallbackUrl: `${window.location.origin}/api/github/callback`,
+          });
+          if (accounts.length === 0) {
+            setShowPatBox(true);
+          }
         });
     }
   }, [isOpen, initialTab, linkedRepo?.branch, accounts.length]);
@@ -130,7 +149,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       const res = await fetch('/api/github/repos', {
         headers: { Authorization: `Bearer ${activeAccount.sessionToken}` },
       });
-      const data = await res.json();
+      const data = await safeParseJson<{ repos?: GitHubRepo[]; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to load repositories.');
       }
@@ -219,8 +238,8 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       const res = await fetch(
         `/api/github/auth/url?origin=${origin}&switchAccount=${switchAccount ? 'true' : 'false'}`,
       );
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
+      if (!res.ok || !data.url) {
         setShowPatBox(true);
         throw new Error(data.message || data.error || 'OAuth is not configured yet.');
       }
@@ -245,7 +264,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: patInput.trim() }),
       });
-      const data = await res.json();
+      const data = await safeParseJson<{ account?: GitHubAccount; error?: string }>(res);
       if (!res.ok || !data.account) {
         throw new Error(data.error || 'Failed to verify GitHub token.');
       }
@@ -279,7 +298,15 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           repoInput: target.repoInput,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson<{
+        owner: string;
+        repo: string;
+        branch?: string;
+        htmlUrl: string;
+        private?: boolean;
+        files?: Record<string, string>;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to import repository.');
       }
@@ -334,7 +361,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           private: newRepoPrivate,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson<{ repo?: GitHubRepo; error?: string }>(res);
       if (!res.ok || !data.repo) {
         throw new Error(data.error || 'Failed to create repository.');
       }
@@ -369,7 +396,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
             files,
           }),
         });
-        const pushData = await pushRes.json();
+        const pushData = await safeParseJson<{ commitUrl: string; filesPushed: number; error?: string }>(pushRes);
         if (!pushRes.ok) {
           throw new Error(pushData.error || 'Repository created, but initial push failed.');
         }
@@ -399,7 +426,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ changedFiles: payload }),
       });
-      const data = await res.json();
+      const data = await safeParseJson<{ message?: string }>(res);
       if (data.message) {
         setCommitMessage(data.message);
       }
@@ -443,7 +470,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           files,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson<{ commitUrl: string; filesPushed: number; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Push failed.');
       }
