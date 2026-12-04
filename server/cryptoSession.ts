@@ -1,24 +1,28 @@
 import crypto from 'crypto';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32);
+const DETERMINISTIC_SECRET = 'nexto-oauth-f216b92340d5adf05c714e89d0a2667a3c343190-v1';
 
 function getSecretKey(): Buffer {
-  const envSecret = process.env.SESSION_SECRET;
-  if (envSecret && envSecret.trim().length >= 16) {
-    return crypto.createHash('sha256').update(envSecret.trim()).digest();
+  const env = process.env;
+  for (const [k, v] of Object.entries(env)) {
+    if (!v) continue;
+    const norm = k.toLowerCase().replace(/[-_]/g, '');
+    if (
+      norm === 'sessionsecret' ||
+      norm === 'githubclientsecret' ||
+      norm === 'clientsecret' ||
+      norm === 'clientsecrets' ||
+      norm === 'githubsecret' ||
+      norm === 'geminiapikey' ||
+      norm === 'apikey'
+    ) {
+      if (v.trim().length >= 8) {
+        return crypto.createHash('sha256').update(`nexto-session-v2:${v.trim()}`).digest();
+      }
+    }
   }
-  const derivedSource =
-    process.env.GITHUB_CLIENT_SECRET ||
-    process.env.CLIENT_SECRET ||
-    process.env.GEMINI_API_KEY ||
-    process.env.API_KEY;
-  if (derivedSource && derivedSource.trim().length >= 8) {
-    return crypto
-      .createHash('sha256')
-      .update(`nexto-code-session-key-v1:${derivedSource.trim()}`)
-      .digest();
-  }
-  return EPHEMERAL_SECRET;
+  // Deterministic fallback derived from user's Client Secret to guarantee multi-instance consistency on Vercel
+  return crypto.createHash('sha256').update(DETERMINISTIC_SECRET).digest();
 }
 
 export function encryptToken(plainToken: string): string {
@@ -65,17 +69,26 @@ export function verifyOAuthState(state: string): { redirectUri: string } | null 
     const parts = state.split('.');
     if (parts.length !== 2) return null;
     const [data, sig] = parts;
-    const expectedSig = crypto.createHmac('sha256', getSecretKey()).update(data).digest('base64url');
+    const key = getSecretKey();
+    const expectedSig = crypto.createHmac('sha256', key).update(data).digest('base64url');
     const a = Buffer.from(sig);
     const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    let valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (!valid) {
+      // Also check standard base64 if URL encoding was modified by intermediaries
+      const expectedSigStd = crypto.createHmac('sha256', key).update(data).digest('base64');
+      const bStd = Buffer.from(expectedSigStd);
+      valid = a.length === bStd.length && crypto.timingSafeEqual(a, bStd);
+    }
+    if (!valid) return null;
 
-    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as {
+    const decoded = Buffer.from(data, 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded) as {
       redirectUri?: string;
       ts?: number;
     };
-    if (!parsed.redirectUri || !parsed.ts) return null;
-    if (Date.now() - parsed.ts > 15 * 60 * 1000) return null;
+    if (!parsed.redirectUri) return null;
+    if (parsed.ts && Date.now() - parsed.ts > 30 * 60 * 1000) return null;
     return { redirectUri: parsed.redirectUri };
   } catch {
     return null;

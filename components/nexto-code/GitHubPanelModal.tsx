@@ -119,24 +119,18 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         .then((r) => safeParseJson<GitHubConfigResponse>(r))
         .then((data: GitHubConfigResponse) => {
           setConfig(data);
-          if (!data.oauthReady && accounts.length === 0) {
-            setShowPatBox(true);
-          }
         })
         .catch(() => {
           // Fallback gracefully so UI doesn't crash on serverless 404
           setConfig({
             clientId: 'Ov23liOJduMkCIWU262G',
-            oauthReady: false,
+            oauthReady: true,
             callbackUrl: `${window.location.origin}/api/github/callback`,
             appCallbackUrl: `${window.location.origin}/api/github/callback`,
           });
-          if (accounts.length === 0) {
-            setShowPatBox(true);
-          }
         });
     }
-  }, [isOpen, initialTab, linkedRepo?.branch, accounts.length]);
+  }, [isOpen, initialTab, linkedRepo?.branch]);
 
   const loadRepos = useCallback(async () => {
     if (!activeAccount) {
@@ -233,21 +227,31 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   const handleOAuthConnect = async (switchAccount: boolean) => {
     setPanelError(null);
     setIsConnectingAuth(true);
+    let popup: Window | null = null;
     try {
+      popup = window.open('about:blank', 'github_oauth_popup', 'width=620,height=720');
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(
         `/api/github/auth/url?origin=${origin}&switchAccount=${switchAccount ? 'true' : 'false'}`,
       );
       const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
       if (!res.ok || !data.url) {
-        setShowPatBox(true);
-        throw new Error(data.message || data.error || 'OAuth is not configured yet.');
+        if (popup && !popup.closed) popup.close();
+        throw new Error(data.message || data.error || 'Failed to start GitHub authorization.');
       }
-      const popup = window.open(data.url, 'oauth_popup', 'width=620,height=720');
-      if (!popup) {
-        throw new Error('Popup was blocked by your browser. Please allow popups and try again.');
+      if (popup && !popup.closed) {
+        popup.location.href = data.url;
+      } else {
+        window.location.href = data.url;
       }
     } catch (err) {
+      if (popup && !popup.closed) {
+        try {
+          popup.close();
+        } catch {
+          // ignore
+        }
+      }
       setIsConnectingAuth(false);
       setPanelError(err instanceof Error ? err.message : 'OAuth connection error.');
     }

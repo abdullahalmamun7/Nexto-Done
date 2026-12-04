@@ -89,7 +89,7 @@ async function startServer() {
 
     try {
       const session = await ai.live.connect({
-        model: 'gemini-3.8-live',
+        model: 'gemini-2.5-flash',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {

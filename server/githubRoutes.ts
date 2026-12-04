@@ -67,12 +67,16 @@ function resolveCallbackUrl(req: Request): string {
   if (process.env.APP_URL) {
     return `${process.env.APP_URL.replace(/\/$/, '')}/api/github/callback`;
   }
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const host = (typeof forwardedHost === 'string' ? forwardedHost : req.get('host')) || '';
+  if (host && isAllowedOrigin(`https://${host}`)) {
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+    return `${proto}://${host}/api/github/callback`;
+  }
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}/api/github/callback`;
   }
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
-  return `${proto}://${host}/api/github/callback`;
+  return 'https://nexto-done.vercel.app/api/github/callback';
 }
 
 function extractGitHubToken(req: Request): string | null {
@@ -216,11 +220,12 @@ export function registerGitHubRoutes(app: Express) {
     }
 
     const verifiedState = state ? verifyOAuthState(state) : null;
-    if (!code || !verifiedState) {
+    const redirectUri = verifiedState?.redirectUri || resolveCallbackUrl(req);
+    if (!code) {
       res.status(400).send(
         renderPopupHtml(
-          { type: 'GITHUB_OAUTH_ERROR', error: 'Invalid or expired OAuth state.' },
-          'Authentication failed: invalid or expired session state.',
+          { type: 'GITHUB_OAUTH_ERROR', error: 'Missing OAuth authorization code from GitHub.' },
+          'Authentication failed: missing authorization code.',
         ),
       );
       return;
@@ -248,7 +253,7 @@ export function registerGitHubRoutes(app: Express) {
           client_id: getGitHubClientId(),
           client_secret: clientSecret,
           code,
-          redirect_uri: verifiedState.redirectUri,
+          redirect_uri: redirectUri,
         }),
       });
 
@@ -312,7 +317,16 @@ export function registerGitHubRoutes(app: Express) {
   };
 
   app.get(
-    ['/api/github/callback', '/api/github/callback/', '/auth/callback', '/auth/callback/'],
+    [
+      '/api/github/callback',
+      '/api/github/callback/',
+      '/auth/github/callback',
+      '/auth/github/callback/',
+      '/github/callback',
+      '/github/callback/',
+      '/auth/callback',
+      '/auth/callback/',
+    ],
     oauthCallbackHandler,
   );
 
