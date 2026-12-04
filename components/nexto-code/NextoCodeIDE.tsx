@@ -379,14 +379,8 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         if (!response.ok || !response.body) {
           let errMsg = `Agent request failed (${response.status})`;
           try {
-            const ct = response.headers.get('content-type') || '';
-            if (ct.includes('application/json')) {
-              const j = await response.json();
-              if (j?.error) errMsg = j.error;
-            } else {
-              const t = await response.text();
-              if (t) errMsg = t.trim().slice(0, 120);
-            }
+            const j = await response.json();
+            if (j?.error) errMsg = j.error;
           } catch {
             // ignore
           }
@@ -412,7 +406,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             const rawJson = trimmed.slice(5).trim();
             if (!rawJson) continue;
 
-            let evt: {
+            const evt = JSON.parse(rawJson) as {
               type?: string;
               message?: string;
               operation?: CodeAgentOperation;
@@ -420,11 +414,6 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
               content?: string;
               text?: string;
               error?: string;
-            };
-            try {
-              evt = JSON.parse(rawJson);
-            } catch {
-              continue;
             };
 
             if (evt.type === 'status' && evt.message) {

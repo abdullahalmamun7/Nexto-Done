@@ -45,16 +45,6 @@ interface GitHubConfigResponse {
   appCallbackUrl: string;
 }
 
-async function safeParseJson<T = any>(res: Response): Promise<T> {
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    const text = await res.text().catch(() => '');
-    const cleanMsg = text.trim().slice(0, 160) || `Server error (${res.status})`;
-    throw new Error(cleanMsg);
-  }
-  return res.json();
-}
-
 const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   isOpen,
   initialTab = 'import',
@@ -116,21 +106,18 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         setPushBranch(linkedRepo.branch);
       }
       fetch('/api/github/config')
-        .then((r) => safeParseJson<GitHubConfigResponse>(r))
+        .then((r) => r.json())
         .then((data: GitHubConfigResponse) => {
           setConfig(data);
+          if (!data.oauthReady && accounts.length === 0) {
+            setShowPatBox(true);
+          }
         })
         .catch(() => {
-          // Fallback gracefully so UI doesn't crash on serverless 404
-          setConfig({
-            clientId: 'Ov23liOJduMkCIWU262G',
-            oauthReady: true,
-            callbackUrl: `${window.location.origin}/api/github/callback`,
-            appCallbackUrl: `${window.location.origin}/api/github/callback`,
-          });
+          // ignore config fetch error
         });
     }
-  }, [isOpen, initialTab, linkedRepo?.branch]);
+  }, [isOpen, initialTab, linkedRepo?.branch, accounts.length]);
 
   const loadRepos = useCallback(async () => {
     if (!activeAccount) {
@@ -143,7 +130,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       const res = await fetch('/api/github/repos', {
         headers: { Authorization: `Bearer ${activeAccount.sessionToken}` },
       });
-      const data = await safeParseJson<{ repos?: GitHubRepo[]; error?: string }>(res);
+      const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to load repositories.');
       }
@@ -227,31 +214,21 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   const handleOAuthConnect = async (switchAccount: boolean) => {
     setPanelError(null);
     setIsConnectingAuth(true);
-    let popup: Window | null = null;
     try {
-      popup = window.open('about:blank', 'github_oauth_popup', 'width=620,height=720');
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(
         `/api/github/auth/url?origin=${origin}&switchAccount=${switchAccount ? 'true' : 'false'}`,
       );
-      const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
-      if (!res.ok || !data.url) {
-        if (popup && !popup.closed) popup.close();
-        throw new Error(data.message || data.error || 'Failed to start GitHub authorization.');
+      const data = await res.json();
+      if (!res.ok) {
+        setShowPatBox(true);
+        throw new Error(data.message || data.error || 'OAuth is not configured yet.');
       }
-      if (popup && !popup.closed) {
-        popup.location.href = data.url;
-      } else {
-        window.location.href = data.url;
+      const popup = window.open(data.url, 'oauth_popup', 'width=620,height=720');
+      if (!popup) {
+        throw new Error('Popup was blocked by your browser. Please allow popups and try again.');
       }
     } catch (err) {
-      if (popup && !popup.closed) {
-        try {
-          popup.close();
-        } catch {
-          // ignore
-        }
-      }
       setIsConnectingAuth(false);
       setPanelError(err instanceof Error ? err.message : 'OAuth connection error.');
     }
@@ -268,7 +245,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: patInput.trim() }),
       });
-      const data = await safeParseJson<{ account?: GitHubAccount; error?: string }>(res);
+      const data = await res.json();
       if (!res.ok || !data.account) {
         throw new Error(data.error || 'Failed to verify GitHub token.');
       }
@@ -302,15 +279,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           repoInput: target.repoInput,
         }),
       });
-      const data = await safeParseJson<{
-        owner: string;
-        repo: string;
-        branch?: string;
-        htmlUrl: string;
-        private?: boolean;
-        files?: Record<string, string>;
-        error?: string;
-      }>(res);
+      const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to import repository.');
       }
@@ -365,7 +334,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           private: newRepoPrivate,
         }),
       });
-      const data = await safeParseJson<{ repo?: GitHubRepo; error?: string }>(res);
+      const data = await res.json();
       if (!res.ok || !data.repo) {
         throw new Error(data.error || 'Failed to create repository.');
       }
@@ -400,7 +369,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
             files,
           }),
         });
-        const pushData = await safeParseJson<{ commitUrl: string; filesPushed: number; error?: string }>(pushRes);
+        const pushData = await pushRes.json();
         if (!pushRes.ok) {
           throw new Error(pushData.error || 'Repository created, but initial push failed.');
         }
@@ -430,7 +399,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ changedFiles: payload }),
       });
-      const data = await safeParseJson<{ message?: string }>(res);
+      const data = await res.json();
       if (data.message) {
         setCommitMessage(data.message);
       }
@@ -474,7 +443,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           files,
         }),
       });
-      const data = await safeParseJson<{ commitUrl: string; filesPushed: number; error?: string }>(res);
+      const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Push failed.');
       }
@@ -521,146 +490,99 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
           </button>
         </div>
 
-        {/* Account Switcher / Connect Bar */}
+        {/* Account Switcher Bar */}
         <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/60 space-y-2.5">
-          {accounts.length === 0 ? (
-            <div className="space-y-2">
-              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="space-y-0.5 text-center sm:text-left">
-                  <p className="text-xs font-bold text-white flex items-center justify-center sm:justify-start gap-1.5">
-                    <Github size={15} className="text-white" />
-                    Connect with GitHub
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Log in directly to import repositories, create new repos, and push code.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    disabled={isConnectingAuth}
-                    onClick={() => handleOAuthConnect(false)}
-                    className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer whitespace-nowrap"
-                  >
-                    {isConnectingAuth ? <Loader2 size={15} className="animate-spin" /> : <Github size={16} />}
-                    <span>Connect with GitHub</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowPatBox((v) => !v)}
-                    className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-xs transition-colors"
-                    title="Or connect with Personal Access Token"
-                  >
-                    <KeyRound size={14} />
-                  </button>
-                </div>
-              </div>
-
-              {showPatBox && (
-                <form onSubmit={handleConnectPat} className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="password"
-                    value={patInput}
-                    onChange={(e) => setPatInput(e.target.value)}
-                    placeholder="Paste Personal Access Token (ghp_...)"
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isConnectingAuth || !patInput.trim()}
-                    className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
-                  >
-                    Connect Token
-                  </button>
-                </form>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  {accounts.map((acc) => {
-                    const isActive = activeAccount?.id === acc.id;
-                    return (
-                      <div
-                        key={acc.id}
-                        onClick={() => onSwitchAccount(acc.id)}
-                        className={`flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
-                          isActive
-                            ? 'bg-blue-600/20 border-blue-500/50 text-white'
-                            : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                        }`}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {accounts.length === 0 ? (
+                <span className="text-xs text-slate-400">No GitHub account connected yet</span>
+              ) : (
+                accounts.map((acc) => {
+                  const isActive = activeAccount?.id === acc.id;
+                  return (
+                    <div
+                      key={acc.id}
+                      onClick={() => onSwitchAccount(acc.id)}
+                      className={`flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-blue-600/20 border-blue-500/50 text-white'
+                          : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <img
+                        src={acc.avatarUrl}
+                        alt={acc.login}
+                        className="w-5 h-5 rounded-md object-cover"
+                      />
+                      <span className="font-medium">@{acc.login}</span>
+                      <span className="text-[10px] uppercase px-1 py-0.2 rounded bg-slate-950/70 text-slate-400">
+                        {acc.authType}
+                      </span>
+                      {isActive && <UserCheck size={12} className="text-blue-400" />}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveAccount(acc.id);
+                        }}
+                        className="text-slate-500 hover:text-rose-400 ml-0.5"
+                        title="Disconnect this account"
                       >
-                        <img
-                          src={acc.avatarUrl}
-                          alt={acc.login}
-                          className="w-5 h-5 rounded-md object-cover"
-                        />
-                        <span className="font-medium">@{acc.login}</span>
-                        <span className="text-[10px] uppercase px-1 py-0.2 rounded bg-slate-950/70 text-slate-400">
-                          {acc.authType}
-                        </span>
-                        {isActive && <UserCheck size={12} className="text-blue-400" />}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRemoveAccount(acc.id);
-                          }}
-                          className="text-slate-500 hover:text-rose-400 ml-0.5"
-                          title="Disconnect this account"
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isConnectingAuth}
-                    onClick={() => handleOAuthConnect(true)}
-                    className="px-3 py-1.5 rounded-lg bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-60 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    {isConnectingAuth ? <Loader2 size={13} className="animate-spin" /> : <Github size={13} />}
-                    <span>Switch / Add OAuth</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowPatBox((v) => !v)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <KeyRound size={12} />
-                    <span>+ Add Token</span>
-                    {showPatBox ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                  </button>
-                </div>
-              </div>
-
-              {showPatBox && (
-                <form onSubmit={handleConnectPat} className="pt-2 border-t border-slate-800 flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="password"
-                    value={patInput}
-                    onChange={(e) => setPatInput(e.target.value)}
-                    placeholder="Paste another GitHub Token to add account..."
-                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isConnectingAuth || !patInput.trim()}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
-                  >
-                    Add Account
-                  </button>
-                </form>
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isConnectingAuth}
+                onClick={() => handleOAuthConnect(accounts.length > 0)}
+                className="px-3 py-1.5 rounded-lg bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-60 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                {isConnectingAuth ? <Loader2 size={13} className="animate-spin" /> : <Github size={13} />}
+                <span>{accounts.length > 0 ? 'Switch / Add OAuth' : 'Connect GitHub OAuth'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPatBox((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium flex items-center gap-1 whitespace-nowrap"
+              >
+                <KeyRound size={12} />
+                <span>Token</span>
+                {showPatBox ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </div>
+          </div>
+
+          {showPatBox && (
+            <form onSubmit={handleConnectPat} className="pt-2 border-t border-slate-800 flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                value={patInput}
+                onChange={(e) => setPatInput(e.target.value)}
+                placeholder="Paste GitHub Personal Access Token (repo scope) to connect/switch account..."
+                className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={isConnectingAuth || !patInput.trim()}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap"
+              >
+                Connect Account
+              </button>
+            </form>
+          )}
+
+          {config && !config.oauthReady && (
+            <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+              OAuth Client ID (<span className="font-mono">{config.clientId}</span>) is active, but{' '}
+              <span className="font-mono">GITHUB_CLIENT_SECRET</span> is not set in this preview server yet. Add it in AI Studio Settings → Secrets for popup OAuth, or connect instantly via Personal Access Token above.
+            </p>
           )}
         </div>
 

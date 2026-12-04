@@ -167,14 +167,8 @@ const App: React.FC = () => {
       if (!response.ok) {
         let errText = `Server error (${response.status})`;
         try {
-          const ct = response.headers.get('content-type') || '';
-          if (ct.includes('application/json')) {
-            const errJson = await response.json();
-            if (errJson?.error) errText = errJson.error;
-          } else {
-            const rawText = await response.text();
-            if (rawText) errText = rawText.slice(0, 120);
-          }
+          const errJson = await response.json();
+          if (errJson?.error) errText = errJson.error;
         } catch {
           // ignore parse failure
         }
@@ -207,12 +201,7 @@ const App: React.FC = () => {
           const jsonStr = trimmed.slice(5).trim();
           if (!jsonStr) continue;
 
-          let event: { text?: string; error?: string; done?: boolean };
-          try {
-            event = JSON.parse(jsonStr);
-          } catch {
-            continue;
-          }
+          const event = JSON.parse(jsonStr) as { text?: string; error?: string; done?: boolean };
           if (event.error) {
             throw new Error(event.error);
           }

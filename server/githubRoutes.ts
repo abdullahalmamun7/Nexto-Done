@@ -15,31 +15,20 @@ const BINARY_EXTS = new Set([
   'lockb',
 ]);
 
-const GITHUB_CLIENT_SECRET_FALLBACK = 'f216b92340d5adf05c714e89d0a2667a3c343190';
-
 function getGitHubClientId(): string {
-  const env = process.env;
-  const matchKey = Object.keys(env).find((k) => {
-    const norm = k.toLowerCase().replace(/[-_]/g, '');
-    return norm === 'githubclientid' || norm === 'clientid';
-  });
-  const val = matchKey && env[matchKey] ? env[matchKey]!.trim() : '';
-  return val || GITHUB_CLIENT_ID_FALLBACK;
+  return (
+    process.env.GITHUB_CLIENT_ID ||
+    process.env.CLIENT_ID ||
+    GITHUB_CLIENT_ID_FALLBACK
+  ).trim();
 }
 
 function getGitHubClientSecret(): string {
-  const env = process.env;
-  const matchKey = Object.keys(env).find((k) => {
-    const norm = k.toLowerCase().replace(/[-_]/g, '');
-    return (
-      norm === 'githubclientsecret' ||
-      norm === 'clientsecret' ||
-      norm === 'clientsecrets' ||
-      norm === 'githubsecret'
-    );
-  });
-  const val = matchKey && env[matchKey] ? env[matchKey]!.trim() : '';
-  return val || GITHUB_CLIENT_SECRET_FALLBACK;
+  return (
+    process.env.GITHUB_CLIENT_SECRET ||
+    process.env.CLIENT_SECRET ||
+    ''
+  ).trim();
 }
 
 function isAllowedOrigin(origin: string): boolean {
@@ -67,16 +56,12 @@ function resolveCallbackUrl(req: Request): string {
   if (process.env.APP_URL) {
     return `${process.env.APP_URL.replace(/\/$/, '')}/api/github/callback`;
   }
-  const forwardedHost = req.headers['x-forwarded-host'];
-  const host = (typeof forwardedHost === 'string' ? forwardedHost : req.get('host')) || '';
-  if (host && isAllowedOrigin(`https://${host}`)) {
-    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-    return `${proto}://${host}/api/github/callback`;
-  }
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}/api/github/callback`;
   }
-  return 'https://nexto-done.vercel.app/api/github/callback';
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
+  return `${proto}://${host}/api/github/callback`;
 }
 
 function extractGitHubToken(req: Request): string | null {
@@ -174,8 +159,7 @@ export function registerGitHubRoutes(app: Express) {
     if (!clientSecret) {
       res.status(400).json({
         error: 'GITHUB_CLIENT_SECRET_MISSING',
-        message:
-          'GitHub OAuth is configured on your deployed Vercel site. To connect in this AI Studio preview, simply paste your GitHub Token in the box above (or add GITHUB_CLIENT_SECRET in AI Studio Settings > Secrets).',
+        message: 'GitHub OAuth Client Secret is not configured in Settings > Secrets yet. Add GITHUB_CLIENT_SECRET or connect with a Personal Access Token below.',
       });
       return;
     }
@@ -220,12 +204,11 @@ export function registerGitHubRoutes(app: Express) {
     }
 
     const verifiedState = state ? verifyOAuthState(state) : null;
-    const redirectUri = verifiedState?.redirectUri || resolveCallbackUrl(req);
-    if (!code) {
+    if (!code || !verifiedState) {
       res.status(400).send(
         renderPopupHtml(
-          { type: 'GITHUB_OAUTH_ERROR', error: 'Missing OAuth authorization code from GitHub.' },
-          'Authentication failed: missing authorization code.',
+          { type: 'GITHUB_OAUTH_ERROR', error: 'Invalid or expired OAuth state.' },
+          'Authentication failed: invalid or expired session state.',
         ),
       );
       return;
@@ -253,7 +236,7 @@ export function registerGitHubRoutes(app: Express) {
           client_id: getGitHubClientId(),
           client_secret: clientSecret,
           code,
-          redirect_uri: redirectUri,
+          redirect_uri: verifiedState.redirectUri,
         }),
       });
 
@@ -317,16 +300,7 @@ export function registerGitHubRoutes(app: Express) {
   };
 
   app.get(
-    [
-      '/api/github/callback',
-      '/api/github/callback/',
-      '/auth/github/callback',
-      '/auth/github/callback/',
-      '/github/callback',
-      '/github/callback/',
-      '/auth/callback',
-      '/auth/callback/',
-    ],
+    ['/api/github/callback', '/api/github/callback/', '/auth/callback', '/auth/callback/'],
     oauthCallbackHandler,
   );
 
