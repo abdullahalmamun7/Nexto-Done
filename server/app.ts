@@ -164,5 +164,20 @@ export function createApp(): Express {
     }
   });
 
+  // Catch-all handler for unhandled API endpoints to prevent serverless function hangs
+  app.use((req: Request, res: Response) => {
+    if (!res.headersSent) {
+      res.status(404).json({ error: `API route not found: ${req.method} ${req.url}` });
+    }
+  });
+
+  // Global error handler
+  app.use((err: unknown, _req: Request, res: Response, _next: unknown) => {
+    console.error('Unhandled API server error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: formatErrorMessage(err) });
+    }
+  });
+
   return app;
 }
