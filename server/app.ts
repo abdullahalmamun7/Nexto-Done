@@ -9,6 +9,7 @@ import { SYSTEM_INSTRUCTION } from '../constants.ts';
 import type { Message } from '../types.ts';
 import { registerGitHubRoutes } from './githubRoutes.ts';
 import { registerCodeAgentRoutes } from './codeAgentRoutes.ts';
+import { registerNextAuthRoutes } from './nextAuthRoutes.ts';
 
 const IMAGE_DATA_URL_RE = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/;
 
@@ -73,6 +74,7 @@ export function createApp(): Express {
 
   registerGitHubRoutes(app);
   registerCodeAgentRoutes(app, () => getAiClient());
+  registerNextAuthRoutes(app);
 
   app.post('/api/chat/stream', async (req: Request, res: Response) => {
     const body = req.body as {
@@ -136,7 +138,7 @@ export function createApp(): Express {
 
     try {
       const stream = await ai.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
@@ -164,7 +166,7 @@ export function createApp(): Express {
     }
   });
 
-  // Catch-all handler for unhandled API endpoints to prevent serverless function hangs
+  // Catch-all handler for unhandled API endpoints returning JSON (prevents Unexpected token 'A' HTML errors)
   app.use((req: Request, res: Response) => {
     if (!res.headersSent) {
       res.status(404).json({ error: `API route not found: ${req.method} ${req.url}` });

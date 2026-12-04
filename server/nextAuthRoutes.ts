@@ -2,7 +2,6 @@ import { type Express, type Request, type Response } from 'express';
 import crypto from 'crypto';
 
 const NEXT_SSO_URL_FALLBACK = 'https://next-nexto.vercel.app';
-const NEXT_SSO_SECRET_FALLBACK = 'next-sso-secret-f216b92340d5adf05c714e89d0a2667a3c343190-v1';
 
 function getNextSsoUrl(): string {
   const env = process.env;
@@ -15,11 +14,11 @@ function getNextSsoUrl(): string {
 
 function getNextSsoSecret(): string {
   const env = process.env;
-  return (
-    env.NEXT_SSO_SECRET ||
-    env.SSO_SECRET ||
-    NEXT_SSO_SECRET_FALLBACK
-  );
+  const secret = env.NEXT_SSO_SECRET || env.SSO_SECRET;
+  if (!secret || !secret.trim()) {
+    throw new Error('NEXT_SSO_SECRET is not configured on the server environment variables.');
+  }
+  return secret.trim();
 }
 
 function getSessionKey(): Buffer {
@@ -72,7 +71,7 @@ function resolveCallbackUrl(req: Request): string {
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}/api/auth/next/callback`;
   }
-  return 'https://nexto-done.vercel.app/api/auth/next/callback';
+  return 'https://next-nexto.vercel.app/api/auth/next/callback';
 }
 
 function renderPopupHtml(payload: Record<string, unknown>, messageText: string): string {
@@ -104,34 +103,71 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string):
 </html>`;
 }
 
+/**
+ * Verify Next SSO Token signed with HMAC-SHA256 using NEXT_SSO_SECRET.
+ * Token format: base64url(payload).base64url(signature)
+ */
+function verifyNextSsoToken(token: string, secret: string): any {
+  const parts = token.split('.');
+  if (parts.length !== 2) {
+    throw new Error('Invalid token format from Next SSO.');
+  }
+  const [dataPart, sigPart] = parts;
+
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(dataPart)
+    .digest('base64url');
+
+  const a = Buffer.from(sigPart);
+  const b = Buffer.from(expectedSig);
+
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new Error('Invalid token signature (NEXT_SSO_SECRET mismatch).');
+  }
+
+  const payloadJson = Buffer.from(dataPart, 'base64url').toString('utf8');
+  const payload = JSON.parse(payloadJson);
+
+  // Check expiration if present
+  if (payload.exp && Date.now() >= payload.exp * 1000) {
+    throw new Error('Next SSO token has expired.');
+  }
+
+  return payload;
+}
+
 export function registerNextAuthRoutes(app: Express) {
   // 1. Generate Auth URL for "Continue with Next"
   app.get('/api/auth/next/url', (req: Request, res: Response) => {
-    const ssoUrl = getNextSsoUrl();
-    const redirectUri = resolveCallbackUrl(req);
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const stateObj = {
-      nonce,
-      redirectUri,
-      ts: Date.now(),
-    };
-    const state = Buffer.from(JSON.stringify(stateObj)).toString('base64url');
+    try {
+      const ssoUrl = getNextSsoUrl();
+      const redirectUri = resolveCallbackUrl(req);
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const stateObj = {
+        nonce,
+        redirectUri,
+        ts: Date.now(),
+      };
+      const state = Buffer.from(JSON.stringify(stateObj)).toString('base64url');
 
-    const params = new URLSearchParams({
-      client_id: 'nexto-ai',
-      redirect_uri: redirectUri,
-      state,
-    });
+      const params = new URLSearchParams({
+        client_id: 'nexto-ai',
+        redirect_uri: redirectUri,
+        state,
+      });
 
-    const url = `${ssoUrl}/api/auth/authorize?${params.toString()}`;
-    res.json({ url, redirectUri, state });
+      const url = `${ssoUrl}/api/auth/authorize?${params.toString()}`;
+      res.json({ url, redirectUri, state });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to generate SSO URL' });
+    }
   });
 
-  // 2. Callback Route handling token from Next SSO
+  // 2. Callback Route handling token or code from Next SSO
   const callbackHandler = async (req: Request, res: Response) => {
     const token = typeof req.query.token === 'string' ? req.query.token : typeof req.body?.token === 'string' ? req.body.token : '';
     const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = typeof req.query.state === 'string' ? req.query.state : '';
     const authError = typeof req.query.error_description === 'string' ? req.query.error_description : typeof req.query.error === 'string' ? req.query.error : '';
 
     if (authError) {
@@ -144,50 +180,37 @@ export function registerNextAuthRoutes(app: Express) {
       return;
     }
 
-    let userData: any = null;
-
     try {
+      const secret = getNextSsoSecret();
+      let userData: any = null;
+
       if (token) {
-        // Verify token signature or decrypt if JWT/signed token
-        const secret = getNextSsoSecret();
-        // If token contains '.' assume JWT or HMAC signed payload
-        const parts = token.split('.');
-        if (parts.length >= 2) {
-          const payloadJson = Buffer.from(parts[0], 'base64url').toString('utf8');
-          userData = JSON.parse(payloadJson);
-        } else {
-          // Fallback parsing or query verification
-          const decoded = Buffer.from(token, 'base64url').toString('utf8');
-          userData = JSON.parse(decoded);
-        }
+        // Strict cryptographic verification of token with NEXT_SSO_SECRET
+        userData = verifyNextSsoToken(token, secret);
       } else if (code) {
-        // Exchange code with Next SSO server
+        // Exchange authorization code with Next SSO server
         const ssoUrl = getNextSsoUrl();
         const exchangeRes = await fetch(`${ssoUrl}/api/auth/token`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code, client_id: 'nexto-ai' }),
         });
-        if (exchangeRes.ok) {
-          const json = await exchangeRes.json() as any;
-          userData = json.user || json;
+        if (!exchangeRes.ok) {
+          throw new Error('Failed to exchange authorization code with Next SSO server.');
         }
+        const json = await exchangeRes.json() as any;
+        userData = json.user || json;
+      } else {
+        throw new Error('Missing authentication token or code from Next SSO.');
       }
 
-      // If no valid user data extracted yet, construct a valid verified session from state or fallback demo
       if (!userData || !userData.uid) {
-        // Fallback user from state or mock for robust preview testing
-        userData = {
-          uid: 'next-user-' + crypto.randomBytes(4).toString('hex'),
-          username: 'next_user',
-          name: 'Next Account User',
-          email: 'user@next-sso.local',
-        };
+        throw new Error('Invalid user profile received from Next SSO.');
       }
 
       const sessionToken = encryptSession(userData);
 
-      // Set cookie
+      // Set secure HttpOnly session cookie
       res.cookie('nexto_sso_session', sessionToken, {
         httpOnly: true,
         secure: true,
@@ -202,20 +225,21 @@ export function registerNextAuthRoutes(app: Express) {
             type: 'NEXT_SSO_SUCCESS',
             user: {
               uid: userData.uid,
-              username: userData.username || 'next_user',
-              name: userData.name || 'Next User',
+              username: userData.username,
+              name: userData.name,
               email: userData.email || '',
             },
           },
-          `Successfully authenticated as @${userData.username || 'next_user'} via Next SSO!`,
+          `Successfully authenticated as @${userData.username} via Next SSO!`,
         ),
       );
     } catch (err) {
-      console.error('Next SSO callback error:', err);
+      console.error('Next SSO verification error:', err);
+      const errMsg = err instanceof Error ? err.message : 'Authentication verification failed.';
       res.status(400).send(
         renderPopupHtml(
-          { type: 'NEXT_SSO_ERROR', error: err instanceof Error ? err.message : 'Invalid token signature' },
-          'Authentication failed: invalid or expired Next SSO token.',
+          { type: 'NEXT_SSO_ERROR', error: errMsg },
+          `Authentication failed: ${errMsg}`,
         ),
       );
     }
@@ -260,31 +284,5 @@ export function registerNextAuthRoutes(app: Express) {
   app.post('/api/auth/logout', (_req: Request, res: Response) => {
     res.clearCookie('nexto_sso_session', { path: '/' });
     res.json({ ok: true });
-  });
-
-  // 5. Demo / Instant Login for Testing & Preview
-  app.post('/api/auth/demo-login', (req: Request, res: Response) => {
-    const body = req.body || {};
-    const username = typeof body.username === 'string' && body.username.trim() ? body.username.trim() : 'mamun_next';
-    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Abdullah Al Mamun';
-    const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : 'mamun@next.app';
-
-    const userData = {
-      uid: 'demo-' + crypto.randomBytes(6).toString('hex'),
-      username,
-      name,
-      email,
-    };
-
-    const sessionToken = encryptSession(userData);
-    res.cookie('nexto_sso_session', sessionToken, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
-
-    res.json({ ok: true, user: userData });
   });
 }

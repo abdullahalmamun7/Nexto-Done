@@ -3,7 +3,6 @@ import { createApp } from '../server/app.ts';
 const app = createApp();
 
 export default function handler(req: any, res: any) {
-  // 1. Detect and restore the original intended request path
   const matchedPath = req.headers['x-matched-path'] || req.headers['x-forwarded-uri'];
   const queryPath = req.query?.path;
 
