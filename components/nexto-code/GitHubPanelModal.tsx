@@ -119,18 +119,24 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         .then((r) => safeParseJson<GitHubConfigResponse>(r))
         .then((data: GitHubConfigResponse) => {
           setConfig(data);
+          if (!data.oauthReady && accounts.length === 0) {
+            setShowPatBox(true);
+          }
         })
         .catch(() => {
           // Fallback gracefully so UI doesn't crash on serverless 404
           setConfig({
             clientId: 'Ov23liOJduMkCIWU262G',
-            oauthReady: true,
+            oauthReady: false,
             callbackUrl: `${window.location.origin}/api/github/callback`,
             appCallbackUrl: `${window.location.origin}/api/github/callback`,
           });
+          if (accounts.length === 0) {
+            setShowPatBox(true);
+          }
         });
     }
-  }, [isOpen, initialTab, linkedRepo?.branch]);
+  }, [isOpen, initialTab, linkedRepo?.branch, accounts.length]);
 
   const loadRepos = useCallback(async () => {
     if (!activeAccount) {
@@ -227,31 +233,21 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   const handleOAuthConnect = async (switchAccount: boolean) => {
     setPanelError(null);
     setIsConnectingAuth(true);
-    let popup: Window | null = null;
     try {
-      popup = window.open('about:blank', 'github_oauth_popup', 'width=620,height=720');
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(
         `/api/github/auth/url?origin=${origin}&switchAccount=${switchAccount ? 'true' : 'false'}`,
       );
       const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
       if (!res.ok || !data.url) {
-        if (popup && !popup.closed) popup.close();
-        throw new Error(data.message || data.error || 'Failed to start GitHub authorization.');
+        setShowPatBox(true);
+        throw new Error(data.message || data.error || 'OAuth is not configured yet.');
       }
-      if (popup && !popup.closed) {
-        popup.location.href = data.url;
-      } else {
-        window.location.href = data.url;
+      const popup = window.open(data.url, 'oauth_popup', 'width=620,height=720');
+      if (!popup) {
+        throw new Error('Popup was blocked by your browser. Please allow popups and try again.');
       }
     } catch (err) {
-      if (popup && !popup.closed) {
-        try {
-          popup.close();
-        } catch {
-          // ignore
-        }
-      }
       setIsConnectingAuth(false);
       setPanelError(err instanceof Error ? err.message : 'OAuth connection error.');
     }
@@ -524,58 +520,49 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         {/* Account Switcher / Connect Bar */}
         <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/60 space-y-2.5">
           {accounts.length === 0 ? (
-            <div className="space-y-2">
-              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="space-y-0.5 text-center sm:text-left">
-                  <p className="text-xs font-bold text-white flex items-center justify-center sm:justify-start gap-1.5">
-                    <Github size={15} className="text-white" />
-                    Connect with GitHub
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Log in directly to import repositories, create new repos, and push code.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    disabled={isConnectingAuth}
-                    onClick={() => handleOAuthConnect(false)}
-                    className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer whitespace-nowrap"
-                  >
-                    {isConnectingAuth ? <Loader2 size={15} className="animate-spin" /> : <Github size={16} />}
-                    <span>Connect with GitHub</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowPatBox((v) => !v)}
-                    className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-xs transition-colors"
-                    title="Or connect with Personal Access Token"
-                  >
-                    <KeyRound size={14} />
-                  </button>
-                </div>
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <KeyRound size={14} className="text-blue-400" />
+                  Connect GitHub Account
+                </span>
+                <a
+                  href="https://github.com/settings/tokens/new?scopes=repo,read:user,user:email&description=Nexto%20Code%20Token"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] text-blue-400 hover:text-blue-300 underline flex items-center gap-1"
+                >
+                  <span>Generate Token on GitHub (1-click)</span>
+                  <ExternalLink size={10} />
+                </a>
               </div>
-
-              {showPatBox && (
-                <form onSubmit={handleConnectPat} className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="password"
-                    value={patInput}
-                    onChange={(e) => setPatInput(e.target.value)}
-                    placeholder="Paste Personal Access Token (ghp_...)"
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isConnectingAuth || !patInput.trim()}
-                    className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
-                  >
-                    Connect Token
-                  </button>
-                </form>
-              )}
+              <form onSubmit={handleConnectPat} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="password"
+                  value={patInput}
+                  onChange={(e) => setPatInput(e.target.value)}
+                  placeholder="Paste GitHub Token (ghp_...)"
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={isConnectingAuth || !patInput.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  {isConnectingAuth ? <Loader2 size={13} className="animate-spin inline mr-1" /> : null}
+                  Connect
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOAuthConnect(false)}
+                  disabled={isConnectingAuth}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  title="Connect via OAuth popup"
+                >
+                  <Github size={13} />
+                  <span>OAuth Popup</span>
+                </button>
+              </form>
             </div>
           ) : (
             <div className="space-y-2.5">

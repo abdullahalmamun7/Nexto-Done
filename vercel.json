@@ -3,14 +3,10 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api?path=$1"
+      "destination": "/api"
     },
     {
-      "source": "/api",
-      "destination": "/api?path=health"
-    },
-    {
-      "source": "/((?!api/).*)",
+      "source": "/(.*)",
       "destination": "/index.html"
     }
   ]

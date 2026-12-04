@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, PhoneOff, RefreshCw, Mic, Send, Loader2, Globe } from 'lucide-react';
+import { X, PhoneOff, RefreshCw } from 'lucide-react';
 import type { RobotEmote, RobotState } from '../types';
 import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
 import NextoRobot3D from './NextoRobot3D';
@@ -27,14 +27,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const [isListening, setIsListening] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isThinking, setIsThinking] = useState(false);
   const [listeningVolume, setListeningVolume] = useState(0);
   const [speakingVolume, setSpeakingVolume] = useState(0);
   const [error, setError] = useState<string | null>(null);
-
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [nextoReply, setNextoReply] = useState('');
-  const [speechLang, setSpeechLang] = useState<'bn-BD' | 'en-US'>('bn-BD');
 
   const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
@@ -53,18 +48,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const emotesRef = useRef<RobotEmote[]>(emotes);
   const isFallbackRef = useRef<boolean>(false);
   const isSpeakingRef = useRef<boolean>(false);
-
-  const speechLangRef = useRef<'bn-BD' | 'en-US'>(speechLang);
-  const transcriptRef = useRef<string>('');
-  const silenceTimeoutRef = useRef<any>(null);
-  const askNextoRef = useRef<((query: string) => Promise<void>) | null>(null);
-
-  useEffect(() => {
-    speechLangRef.current = speechLang;
-    if (recognitionRef.current) {
-      recognitionRef.current.lang = speechLang;
-    }
-  }, [speechLang]);
 
   useEffect(() => {
     emotesRef.current = emotes;
@@ -149,10 +132,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   }, []);
 
   const stopSession = useCallback(() => {
-    if (silenceTimeoutRef.current) {
-      clearTimeout(silenceTimeoutRef.current);
-      silenceTimeoutRef.current = null;
-    }
     if (monitorRafRef.current) {
       cancelAnimationFrame(monitorRafRef.current);
       monitorRafRef.current = 0;
@@ -198,11 +177,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     nextStartTimeRef.current = 0;
     isFallbackRef.current = false;
     isSpeakingRef.current = false;
-    askNextoRef.current = null;
-    transcriptRef.current = '';
-    setLiveTranscript('');
-    setNextoReply('');
-    setIsThinking(false);
     setIsListening(false);
     setIsConnecting(false);
     setIsSpeaking(false);
@@ -211,7 +185,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     onVolumeChange?.(0);
   }, [onVolumeChange]);
 
-  // Fast, responsive voice mode for Vercel Serverless and browsers without persistent WebSocket
+  // Fallback voice mode for environments without persistent WebSockets (e.g. Vercel Serverless)
   const startWebSpeechFallback = useCallback(
     (audioContext: AudioContext, stream: MediaStream) => {
       isFallbackRef.current = true;
@@ -254,25 +228,18 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
       if (!SpeechRecognitionClass) {
-        setError('Voice assistant connected, but Speech Recognition is not supported on this browser. Try Google Chrome or Safari.');
+        setError('Voice assistant connected, but Speech Recognition is not supported on this browser. Try Chrome or Safari.');
         return;
       }
 
       const recognition = new SpeechRecognitionClass();
       recognition.continuous = true;
-      recognition.interimResults = true; // Stream words in real-time as user speaks!
-      recognition.lang = speechLangRef.current || 'bn-BD';
+      recognition.interimResults = false;
+      recognition.lang = 'bn-BD';
       recognitionRef.current = recognition;
 
       const speakText = (text: string) => {
-        if (!window.speechSynthesis) {
-          setTimeout(() => {
-            isSpeakingRef.current = false;
-            setIsSpeaking(false);
-            setIsListening(true);
-          }, 3000);
-          return;
-        }
+        if (!window.speechSynthesis) return;
         window.speechSynthesis.cancel();
 
         isSpeakingRef.current = true;
@@ -280,32 +247,16 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         setIsListening(false);
         setSpeakingVolume(55);
 
-        // Animate robot speech mouth/face movements
-        let animTick = 0;
-        const speechTimer = setInterval(() => {
-          if (!isSpeakingRef.current) {
-            clearInterval(speechTimer);
-            return;
-          }
-          animTick++;
-          const vol = 30 + Math.sin(animTick * 0.45) * 25 + Math.random() * 20;
-          setSpeakingVolume(Math.round(vol));
-        }, 110);
-
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1.02;
-        utterance.pitch = 1.05;
+        utterance.rate = 1.05;
+        utterance.pitch = 1.1;
         utterance.volume = appVolumeRef.current / 100;
-        utterance.lang = speechLangRef.current || 'bn-BD';
 
         utterance.onend = () => {
-          clearInterval(speechTimer);
           isSpeakingRef.current = false;
           setIsSpeaking(false);
           setSpeakingVolume(0);
           setIsListening(true);
-          setLiveTranscript('');
-          transcriptRef.current = '';
           try {
             recognition.start();
           } catch {
@@ -314,7 +265,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         };
 
         utterance.onerror = () => {
-          clearInterval(speechTimer);
           isSpeakingRef.current = false;
           setIsSpeaking(false);
           setSpeakingVolume(0);
@@ -325,44 +275,21 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       };
 
       const askNexto = async (userTranscript: string) => {
-        const text = userTranscript.trim();
-        if (!text || isSpeakingRef.current) return;
-
-        if (silenceTimeoutRef.current) {
-          clearTimeout(silenceTimeoutRef.current);
-          silenceTimeoutRef.current = null;
-        }
-
-        try {
-          recognition.stop();
-        } catch {
-          // ignore
-        }
-
+        if (!userTranscript.trim()) return;
         setIsListening(false);
-        setIsThinking(true);
-        setIsSpeaking(false);
-        setSpeakingVolume(20);
-        setNextoReply('');
-
-        // Trigger robot thinking/processing emote
-        if (emotesRef.current.length > 0) {
-          setActiveEmote(emotesRef.current[0]);
-          setEmoteTriggerId((n) => n + 1);
-        }
+        setIsSpeaking(true);
+        setSpeakingVolume(25);
 
         try {
           const res = await fetch('/api/chat/stream', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text, history: [] }),
+            body: JSON.stringify({ message: userTranscript, history: [] }),
           });
 
           if (!res.ok || !res.body) {
             throw new Error(`Server returned status ${res.status}`);
           }
-
-          setIsThinking(false);
 
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
@@ -382,10 +309,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               const jsonStr = trimmed.slice(5).trim();
               if (!jsonStr) continue;
               const evt = JSON.parse(jsonStr) as { text?: string };
-              if (evt.text) {
-                fullReply += evt.text;
-                setNextoReply(fullReply);
-              }
+              if (evt.text) fullReply += evt.text;
             }
           }
 
@@ -398,38 +322,23 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             setIsListening(true);
           }
         } catch (err) {
-          console.error('Nexto voice query error:', err);
-          setIsThinking(false);
+          console.error('Fallback voice error:', err);
           isSpeakingRef.current = false;
           setIsSpeaking(false);
           setIsListening(true);
         }
       };
 
-      askNextoRef.current = askNexto;
-
       recognition.onresult = (event: any) => {
-        if (isSpeakingRef.current) return;
-
-        let accumulated = '';
-        for (let i = 0; i < event.results.length; i++) {
-          accumulated += event.results[i][0].transcript;
-        }
-
-        const trimmed = accumulated.trim();
-        if (trimmed) {
-          setLiveTranscript(trimmed);
-          transcriptRef.current = trimmed;
-
-          // 1.2-second silence detector automatically sends the question to Nexto
-          if (silenceTimeoutRef.current) {
-            clearTimeout(silenceTimeoutRef.current);
+        const lastIndex = event.results.length - 1;
+        const transcript = event.results[lastIndex][0].transcript;
+        if (transcript && !isSpeakingRef.current) {
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
           }
-          silenceTimeoutRef.current = setTimeout(() => {
-            if (transcriptRef.current.trim() && !isSpeakingRef.current) {
-              askNexto(transcriptRef.current);
-            }
-          }, 1200);
+          askNexto(transcript);
         }
       };
 
@@ -547,16 +456,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       monitorRafRef.current = requestAnimationFrame(monitorOutput);
 
       // 3. Connect to WebSocket; if unavailable (such as on Vercel), smoothly activate fallback mode
-      const isVercel =
-        typeof window !== 'undefined' &&
-        (window.location.hostname.endsWith('.vercel.app') ||
-          window.location.hostname.includes('vercel'));
-
-      if (isVercel) {
-        startWebSpeechFallback(audioContext, stream);
-        return;
-      }
-
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(voiceName)}`;
       let ws: WebSocket;
@@ -581,7 +480,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           wsRef.current = null;
           startWebSpeechFallback(audioContext, stream);
         }
-      }, 1500);
+      }, 3500);
 
       const startAudioStreaming = () => {
         clearTimeout(fallbackTimer);
@@ -722,59 +621,38 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   if (!isOpen) return null;
 
-  const handleManualSend = () => {
-    if (silenceTimeoutRef.current) {
-      clearTimeout(silenceTimeoutRef.current);
-      silenceTimeoutRef.current = null;
-    }
-    const text = transcriptRef.current.trim() || liveTranscript.trim();
-    if (text && askNextoRef.current && !isSpeakingRef.current) {
-      askNextoRef.current(text);
-    }
-  };
-
   const robotState: RobotState = isConnecting
     ? 'connecting'
-    : isThinking
-      ? 'thinking'
-      : isSpeaking
-        ? 'speaking'
-        : isListening
-          ? 'listening'
-          : 'idle';
+    : isSpeaking
+      ? 'speaking'
+      : isListening
+        ? 'listening'
+        : 'idle';
 
   const activeAudioLevel = isSpeaking ? speakingVolume : listeningVolume;
 
   const statusTitle = isConnecting
     ? 'Connecting...'
-    : isThinking
-      ? 'Nexto is Thinking...'
-      : isSpeaking
-        ? 'Nexto is Speaking...'
-        : isListening
-          ? liveTranscript.trim()
-            ? 'Hearing You Speak...'
-            : 'Listening Closely...'
-          : 'Ready';
+    : isSpeaking
+      ? 'Nexto is Speaking...'
+      : isListening
+        ? 'Listening Closely...'
+        : 'Ready';
 
   const statusSubtitle = isConnecting
     ? 'Waking up Nexto for live voice conversation...'
-    : isThinking
-      ? 'Analyzing your question and preparing answer...'
-      : isSpeaking
-        ? 'Nexto is answering your question.'
-        : isListening
-          ? liveTranscript.trim()
-            ? 'Nexto is hearing your words. Pause for 1.2s or tap Send!'
-            : 'Nexto has an ear tilted toward you — speak naturally!'
-          : 'Tap End Call when finished.';
+    : isSpeaking
+      ? 'Nexto is answering your question.'
+      : isListening
+        ? 'Nexto has an ear tilted toward you — speak naturally!'
+        : 'Tap End Call when finished.';
 
   return (
     <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center z-[90] p-4">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden relative border border-slate-200">
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 z-20 p-2 rounded-full bg-white/90 text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors shadow-sm cursor-pointer"
+          className="absolute top-4 right-4 z-20 p-2 rounded-full bg-white/90 text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors shadow-sm"
           aria-label="Close voice assistant"
         >
           <X size={20} />
@@ -785,13 +663,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           <div className="absolute top-4 left-4 z-10 px-3 py-1 rounded-full bg-white/95 border border-slate-200 shadow-sm text-xs font-semibold text-slate-700">
             {isConnecting
               ? 'Connecting'
-              : isThinking
-                ? 'Thinking'
-                : isSpeaking
-                  ? 'Speaking'
-                  : isListening
-                    ? 'Listening'
-                    : 'Standby'}
+              : isSpeaking
+                ? 'Speaking'
+                : isListening
+                  ? 'Listening'
+                  : 'Standby'}
           </div>
 
           <NextoRobot3D
@@ -808,90 +684,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           />
         </div>
 
-        {/* Status & Controls */}
-        <div className="p-5 space-y-3.5 max-h-[50vh] overflow-y-auto">
+        {/* Status & Emote Controls */}
+        <div className="p-5 space-y-4">
           <div className="text-center space-y-1">
             <h3 className="text-lg font-bold text-slate-900">{statusTitle}</h3>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">{statusSubtitle}</p>
           </div>
-
-          {/* Language Selector */}
-          <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
-            <span className="flex items-center gap-1 font-medium">
-              <Globe size={13} className="text-slate-400" /> Language / ভাষা:
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setSpeechLang('bn-BD')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                  speechLang === 'bn-BD'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                🇧🇩 বাংলা
-              </button>
-              <button
-                type="button"
-                onClick={() => setSpeechLang('en-US')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                  speechLang === 'en-US'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                🇺🇸 English
-              </button>
-            </div>
-          </div>
-
-          {/* Real-time Live User Transcript */}
-          {liveTranscript && (
-            <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-2xl space-y-1 text-left">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider flex items-center gap-1">
-                  <Mic size={11} className="text-blue-600 animate-pulse" /> Listening:
-                </span>
-                <span className="text-[10px] text-blue-500 font-medium">auto-answering in 1.2s...</span>
-              </div>
-              <p className="text-xs text-slate-800 font-medium leading-relaxed">
-                "{liveTranscript}"
-              </p>
-            </div>
-          )}
-
-          {/* Instant Done Speaking Button */}
-          {isListening && liveTranscript.trim() && (
-            <button
-              type="button"
-              onClick={handleManualSend}
-              className="w-full py-2.5 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition-all cursor-pointer"
-            >
-              <Send size={14} />
-              <span>Done Speaking — Ask Nexto Now (বলা শেষ / পাঠান)</span>
-            </button>
-          )}
-
-          {/* Nexto AI Response Box */}
-          {(isThinking || nextoReply) && (
-            <div className="p-3.5 bg-slate-900 border border-slate-800 text-white rounded-2xl space-y-1.5 text-left max-h-36 overflow-y-auto shadow-md">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold text-sky-400 uppercase tracking-wider">
-                <NextoLogo className="w-3.5 h-3.5" />
-                <span>{isThinking && !nextoReply ? 'Nexto is thinking...' : 'Nexto says:'}</span>
-              </div>
-              {isThinking && !nextoReply ? (
-                <div className="flex items-center gap-2 py-1 text-xs text-slate-400">
-                  <Loader2 size={13} className="animate-spin text-sky-400" />
-                  <span>Processing answer...</span>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-200 leading-relaxed font-normal whitespace-pre-wrap">
-                  {nextoReply}
-                </p>
-              )}
-            </div>
-          )}
 
           {error && (
             <div className="space-y-2">
@@ -922,7 +720,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                       setActiveEmote(emote);
                       setEmoteTriggerId((n) => n + 1);
                     }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 border transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 border transition-all ${
                       activeEmote?.id === emote.id
                         ? 'bg-blue-600 text-white border-blue-600'
                         : 'bg-slate-50 hover:bg-blue-50 text-slate-700 border-slate-200'
@@ -939,7 +737,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           <div className="flex justify-center pt-2 border-t border-slate-100">
             <button
               onClick={onClose}
-              className="px-6 py-2.5 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-full text-sm font-semibold transition-colors flex items-center gap-2 cursor-pointer"
+              className="px-6 py-2.5 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-full text-sm font-semibold transition-colors flex items-center gap-2"
             >
               <PhoneOff size={16} />
               <span>End Call</span>

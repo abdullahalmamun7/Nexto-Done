@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import http from 'http';
 import path from 'path';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -8,7 +8,7 @@ import {
   type LiveServerMessage,
 } from '@google/genai';
 import { SYSTEM_INSTRUCTION } from './constants.ts';
-import { createApp, getAiClient } from './server/app.ts';
+import { createApp, getAiClient, formatErrorMessage } from './server/app.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
@@ -29,7 +29,7 @@ async function startServer() {
       ai = getAiClient('v1beta');
     } catch (err) {
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ type: 'error', message: err instanceof Error ? err.message : 'AI client error' }));
+        clientWs.send(JSON.stringify({ type: 'error', message: formatErrorMessage(err) }));
         clientWs.close();
       }
       return;
@@ -46,7 +46,7 @@ async function startServer() {
         try {
           liveSession.close();
         } catch {
-          // ignore
+          // ignore close errors
         }
         liveSession = null;
       }
@@ -89,7 +89,7 @@ async function startServer() {
 
     try {
       const session = await ai.live.connect({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.8-live',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
@@ -168,17 +168,35 @@ async function startServer() {
         clientWs.send(
           JSON.stringify({
             type: 'error',
-            message: 'Failed to start voice session.',
+            message: formatErrorMessage(err),
           }),
         );
-        clientWs.close();
       }
+      closeAll();
     }
   });
 
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve('dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on port ${PORT}`);
+    console.log(`Nexto server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});
