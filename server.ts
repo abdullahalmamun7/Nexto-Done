@@ -14,6 +14,7 @@ import { SYSTEM_INSTRUCTION } from './constants.ts';
 import type { Message } from './types.ts';
 import { registerGitHubRoutes } from './server/githubRoutes.ts';
 import { registerCodeAgentRoutes } from './server/codeAgentRoutes.ts';
+import { registerNextAuthRoutes } from './server/nextAuthRoutes.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
@@ -72,6 +73,7 @@ async function startServer() {
 
   registerGitHubRoutes(app);
   registerCodeAgentRoutes(app, () => getAiClient());
+  registerNextAuthRoutes(app);
 
   app.post('/api/chat/stream', async (req: Request, res: Response) => {
     const body = req.body as {

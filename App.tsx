@@ -10,6 +10,7 @@ import NextoLogo from './components/NextoLogo';
 import VoiceAssistant from './components/VoiceAssistant';
 import SettingsModal from './components/SettingsModal';
 import NextoCodeIDE from './components/nexto-code/NextoCodeIDE';
+import NextLoginModal from './components/NextLoginModal';
 import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
 
 const App: React.FC = () => {
@@ -51,6 +52,32 @@ const App: React.FC = () => {
   });
   const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
+
+  const [user, setUser] = useState<{ uid: string; username: string; name: string; email?: string } | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+
+  useEffect(() => {
+    fetch('/api/auth/me')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.user) {
+          setUser(data.user);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        setIsCheckingAuth(false);
+      });
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setUser(null);
+  };
 
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const lastInputEmoteRef = useRef<number>(0);
@@ -254,10 +281,17 @@ const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl font-bold text-gray-800">Nexto</h1>
-            <p className="text-sm text-gray-500 flex items-center">
+            <div className="flex items-center gap-2">
+              <p className="text-xs text-gray-500 flex items-center">
                 <span className="h-2 w-2 bg-green-500 rounded-full mr-1.5 animate-pulse"></span>
-                Your Nexto
-            </p>
+                {user ? `@${user.username}` : 'Your Nexto'}
+              </p>
+              {user && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-semibold hidden sm:inline-block">
+                  {user.name}
+                </span>
+              )}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 sm:gap-3">
@@ -292,6 +326,15 @@ const App: React.FC = () => {
           >
             <Settings size={24} />
           </button>
+          {user && (
+            <button
+              onClick={handleLogout}
+              className="px-3 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 transition-colors rounded-full border border-red-200 shadow-sm whitespace-nowrap cursor-pointer"
+              title="Logout from Next Account"
+            >
+              Logout
+            </button>
+          )}
           <button 
             onClick={() => setIsVoiceOpen(true)}
             className="p-2 text-gray-500 hover:text-blue-600 transition-all rounded-full hover:bg-blue-50 relative group"
@@ -519,6 +562,12 @@ const App: React.FC = () => {
         isOpen={isCodeOpen}
         onClose={() => setIsCodeOpen(false)}
         brightness={robotBrightness}
+      />
+
+      {/* Next SSO Login Modal Guard */}
+      <NextLoginModal
+        isOpen={!user && !isCheckingAuth}
+        onLoginSuccess={(loggedInUser) => setUser(loggedInUser)}
       />
     </div>
   );
