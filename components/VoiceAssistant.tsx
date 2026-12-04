@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { GoogleGenAI, LiveServerMessage, Modality } from "@google/genai";
-import { Mic, X, Loader2 } from 'lucide-react';
-import { SYSTEM_INSTRUCTION } from '../constants';
+import { X, PhoneOff } from 'lucide-react';
+import type { RobotEmote, RobotState } from '../types';
+import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
+import NextoRobot3D from './NextoRobot3D';
+import NextoLogo from './NextoLogo';
 
 interface VoiceAssistantProps {
   isOpen: boolean;
@@ -9,43 +11,70 @@ interface VoiceAssistantProps {
   onVolumeChange?: (volume: number) => void;
   volume?: number;
   voiceName?: string;
+  brightness?: number;
+  emotes?: RobotEmote[];
 }
 
-const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ isOpen, onClose, onVolumeChange, volume: appVolume = 100, voiceName = 'Zephyr' }) => {
+const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
+  isOpen,
+  onClose,
+  onVolumeChange,
+  volume: appVolume = 100,
+  voiceName = 'Zephyr',
+  brightness = DEFAULT_ROBOT_BRIGHTNESS,
+  emotes = [],
+}) => {
   const [isListening, setIsListening] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [volume, setVolume] = useState(0);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [listeningVolume, setListeningVolume] = useState(0);
+  const [speakingVolume, setSpeakingVolume] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
+  const [emoteTriggerId, setEmoteTriggerId] = useState(0);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
-  const sessionRef = useRef<any>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const nextStartTimeRef = useRef<number>(0);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const monitorRafRef = useRef<number>(0);
+  const appVolumeRef = useRef<number>(appVolume);
+  const emotesRef = useRef<RobotEmote[]>(emotes);
 
-  // Helper to convert Float32 to Int16 PCM
+  useEffect(() => {
+    emotesRef.current = emotes;
+  }, [emotes]);
+
+  useEffect(() => {
+    appVolumeRef.current = appVolume;
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = appVolume / 100;
+    }
+  }, [appVolume]);
+
   const float32ToInt16 = (float32: Float32Array) => {
     const int16 = new Int16Array(float32.length);
     for (let i = 0; i < float32.length; i++) {
       const s = Math.max(-1, Math.min(1, float32[i]));
-      int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
     return int16;
   };
 
-  // Helper to convert Int16 PCM to Float32
   const int16ToFloat32 = (int16: Int16Array) => {
     const float32 = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) {
       const s = int16[i];
-      float32[i] = s < 0 ? s / 0x8000 : s / 0x7FFF;
+      float32[i] = s < 0 ? s / 0x8000 : s / 0x7fff;
     }
     return float32;
   };
 
-  // Helper to convert ArrayBuffer to Base64
   const arrayBufferToBase64 = (buffer: ArrayBuffer) => {
     let binary = '';
     const bytes = new Uint8Array(buffer);
@@ -56,7 +85,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ isOpen, onClose, onVolu
     return window.btoa(binary);
   };
 
-  // Helper to convert Base64 to ArrayBuffer
   const base64ToArrayBuffer = (base64: string) => {
     const binaryString = window.atob(base64);
     const len = binaryString.length;
@@ -69,206 +97,244 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ isOpen, onClose, onVolu
 
   const playAudioChunk = useCallback((audioData: Float32Array) => {
     if (!audioContextRef.current) return;
-    
+
     const audioContext = audioContextRef.current;
-    const buffer = audioContext.createBuffer(1, audioData.length, 24000); // Model output is 24kHz
+    const buffer = audioContext.createBuffer(1, audioData.length, 24000);
     buffer.getChannelData(0).set(audioData);
-    
+
     const source = audioContext.createBufferSource();
     source.buffer = buffer;
-    
-    // Use gain node for volume control
+
     if (!gainNodeRef.current) {
       gainNodeRef.current = audioContext.createGain();
-      gainNodeRef.current.connect(audioContext.destination);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.6;
+      outputAnalyserRef.current = analyser;
+      gainNodeRef.current.connect(analyser);
+      analyser.connect(audioContext.destination);
     }
-    
-    gainNodeRef.current.gain.value = appVolume / 100;
+
+    gainNodeRef.current.gain.value = appVolumeRef.current / 100;
     source.connect(gainNodeRef.current);
-    
-    // Schedule playback
+
     const currentTime = audioContext.currentTime;
     if (nextStartTimeRef.current < currentTime) {
-        nextStartTimeRef.current = currentTime;
+      nextStartTimeRef.current = currentTime;
     }
-    
+
     source.start(nextStartTimeRef.current);
     nextStartTimeRef.current += buffer.duration;
     sourceNodeRef.current = source;
   }, []);
 
-  const startSession = useCallback(async () => {
-    try {
-      setIsConnecting(true);
-      setError(null);
-
-      if (!process.env.API_KEY) {
-        throw new Error("API_KEY environment variable is not set.");
-      }
-
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-
-      // Initialize Audio Context
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      const audioContext = new AudioContextClass({ sampleRate: 24000 });
-      audioContextRef.current = audioContext;
-      nextStartTimeRef.current = audioContext.currentTime;
-
-      // Setup audio input stream first
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        sampleRate: 16000,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      }});
-      mediaStreamRef.current = stream;
-
-      const source = audioContext.createMediaStreamSource(stream);
-      const processor = audioContext.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-
-      // Connect to Gemini Live
-      const sessionPromise = ai.live.connect({
-        model: "gemini-2.5-flash-native-audio-preview-09-2025",
-        callbacks: {
-          onopen: () => {
-            console.log("Session opened");
-            setIsConnecting(false);
-            setIsListening(true);
-            
-            // Start sending audio data
-            processor.onaudioprocess = (e) => {
-                const inputData = e.inputBuffer.getChannelData(0);
-                
-                // Volume visualization
-                let sum = 0;
-                for (let i = 0; i < inputData.length; i++) {
-                  sum += inputData[i] * inputData[i];
-                }
-                const rms = Math.sqrt(sum / inputData.length);
-                const calculatedVolume = Math.min(100, rms * 500);
-                setVolume(calculatedVolume);
-                onVolumeChange?.(calculatedVolume);
-
-                // Resample to 16kHz if needed
-                const targetSampleRate = 16000;
-                const sourceSampleRate = audioContext.sampleRate;
-                
-                let finalData = inputData;
-                
-                if (sourceSampleRate !== targetSampleRate) {
-                    const ratio = sourceSampleRate / targetSampleRate;
-                    const newLength = Math.round(inputData.length / ratio);
-                    const result = new Float32Array(newLength);
-                    
-                    for (let i = 0; i < newLength; i++) {
-                        const originalIndex = i * ratio;
-                        const index1 = Math.floor(originalIndex);
-                        const index2 = Math.ceil(originalIndex);
-                        const fraction = originalIndex - index1;
-                        
-                        const val1 = inputData[index1] || 0;
-                        const val2 = inputData[index2] || 0;
-                        result[i] = val1 + (val2 - val1) * fraction;
-                    }
-                    finalData = result;
-                }
-                
-                const int16Data = float32ToInt16(finalData);
-                const base64Audio = arrayBufferToBase64(int16Data.buffer);
-                
-                sessionPromise.then(session => {
-                    session.sendRealtimeInput({
-                        audio: {
-                            mimeType: "audio/pcm;rate=16000",
-                            data: base64Audio
-                        }
-                    });
-                });
-            };
-            
-            source.connect(processor);
-            processor.connect(audioContext.destination);
-          },
-          onmessage: async (message: LiveServerMessage) => {
-            const serverContent = message.serverContent;
-            if (serverContent) {
-                if (serverContent.modelTurn && serverContent.modelTurn.parts && serverContent.modelTurn.parts.length > 0) {
-                    const part = serverContent.modelTurn.parts[0];
-                    if (part.inlineData && part.inlineData.data) {
-                        const audioData = base64ToArrayBuffer(part.inlineData.data);
-                        const int16Data = new Int16Array(audioData);
-                        const float32Data = int16ToFloat32(int16Data);
-                        playAudioChunk(float32Data);
-                    }
-                }
-                
-                if (serverContent.interrupted) {
-                    if (sourceNodeRef.current) {
-                        sourceNodeRef.current.stop();
-                    }
-                    nextStartTimeRef.current = audioContextRef.current?.currentTime || 0;
-                }
-            }
-          },
-          onclose: () => {
-            console.log("Session closed");
-            setIsListening(false);
-          },
-          onerror: (err) => {
-            console.error("Session error:", err);
-            setError("Connection error occurred.");
-          }
-        },
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceName as any } },
-          },
-          systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        },
-      });
-
-      sessionRef.current = await sessionPromise;
-
-    } catch (e) {
-      console.error(e);
-      setError(e instanceof Error ? e.message : 'Failed to start voice session.');
-      setIsConnecting(false);
-      stopSession();
-    }
-  }, [playAudioChunk]);
-
   const stopSession = useCallback(() => {
+    if (monitorRafRef.current) {
+      cancelAnimationFrame(monitorRafRef.current);
+      monitorRafRef.current = 0;
+    }
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current = null;
     }
     if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop());
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
     }
-    if (sessionRef.current) {
-      // sessionRef.current.close() might not exist on the promise result directly depending on SDK
-      // but usually it does.
+    if (wsRef.current) {
       try {
-          sessionRef.current.close();
+        wsRef.current.close();
       } catch (e) {
-          console.log("Error closing session", e);
+        console.log('Error closing live socket', e);
       }
-      sessionRef.current = null;
+      wsRef.current = null;
     }
     if (audioContextRef.current) {
       audioContextRef.current.close();
       audioContextRef.current = null;
     }
     gainNodeRef.current = null;
+    outputAnalyserRef.current = null;
+    sourceNodeRef.current = null;
+    nextStartTimeRef.current = 0;
     setIsListening(false);
     setIsConnecting(false);
-    setVolume(0);
+    setIsSpeaking(false);
+    setListeningVolume(0);
+    setSpeakingVolume(0);
     onVolumeChange?.(0);
   }, [onVolumeChange]);
+
+  const startSession = useCallback(async () => {
+    try {
+      setIsConnecting(true);
+      setError(null);
+
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      const audioContext = new AudioContextClass({ sampleRate: 24000 });
+      audioContextRef.current = audioContext;
+      nextStartTimeRef.current = audioContext.currentTime;
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          sampleRate: 16000,
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+
+      const source = audioContext.createMediaStreamSource(stream);
+      const processor = audioContext.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      // Monitor AI output playback in real time so robot switches smoothly between speaking & listening
+      const sampleBuffer = new Uint8Array(128);
+      const monitorOutput = () => {
+        const ctx = audioContextRef.current;
+        if (!ctx) return;
+
+        const hasScheduledAudio = nextStartTimeRef.current > ctx.currentTime + 0.04;
+        let outVol = 0;
+        if (outputAnalyserRef.current && hasScheduledAudio) {
+          outputAnalyserRef.current.getByteTimeDomainData(sampleBuffer);
+          let sumSq = 0;
+          for (let i = 0; i < sampleBuffer.length; i++) {
+            const norm = (sampleBuffer[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / sampleBuffer.length);
+          outVol = Math.min(100, rms * 380);
+        }
+
+        setIsSpeaking(hasScheduledAudio);
+        setSpeakingVolume(hasScheduledAudio ? Math.max(18, outVol) : 0);
+
+        monitorRafRef.current = requestAnimationFrame(monitorOutput);
+      };
+      monitorRafRef.current = requestAnimationFrame(monitorOutput);
+
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(voiceName)}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      const startAudioStreaming = () => {
+        setIsConnecting(false);
+        setIsListening(true);
+        if (emotesRef.current.length > 0) {
+          setActiveEmote(emotesRef.current[0]);
+          setEmoteTriggerId((n) => n + 1);
+        }
+
+        processor.onaudioprocess = (e) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+
+          const inputData = e.inputBuffer.getChannelData(0);
+
+          let sum = 0;
+          for (let i = 0; i < inputData.length; i++) {
+            sum += inputData[i] * inputData[i];
+          }
+          const rms = Math.sqrt(sum / inputData.length);
+          const calculatedVolume = Math.min(100, rms * 500);
+          setListeningVolume(calculatedVolume);
+          onVolumeChange?.(calculatedVolume);
+
+          const targetSampleRate = 16000;
+          const sourceSampleRate = audioContext.sampleRate;
+
+          let finalData = inputData;
+
+          if (sourceSampleRate !== targetSampleRate) {
+            const ratio = sourceSampleRate / targetSampleRate;
+            const newLength = Math.round(inputData.length / ratio);
+            const result = new Float32Array(newLength);
+
+            for (let i = 0; i < newLength; i++) {
+              const originalIndex = i * ratio;
+              const index1 = Math.floor(originalIndex);
+              const index2 = Math.ceil(originalIndex);
+              const fraction = originalIndex - index1;
+
+              const val1 = inputData[index1] || 0;
+              const val2 = inputData[index2] || 0;
+              result[i] = val1 + (val2 - val1) * fraction;
+            }
+            finalData = result;
+          }
+
+          const int16Data = float32ToInt16(finalData);
+          const base64Audio = arrayBufferToBase64(int16Data.buffer);
+
+          ws.send(JSON.stringify({ audio: base64Audio }));
+        };
+
+        source.connect(processor);
+        processor.connect(audioContext.destination);
+      };
+
+      let streamingStarted = false;
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as {
+            type?: string;
+            data?: string;
+            message?: string;
+          };
+
+          if (msg.type === 'ready' && !streamingStarted) {
+            streamingStarted = true;
+            startAudioStreaming();
+          } else if (msg.type === 'audio' && msg.data) {
+            if (!streamingStarted) {
+              streamingStarted = true;
+              startAudioStreaming();
+            }
+            const audioData = base64ToArrayBuffer(msg.data);
+            const int16Data = new Int16Array(audioData);
+            const float32Data = int16ToFloat32(int16Data);
+            playAudioChunk(float32Data);
+          } else if (msg.type === 'interrupted') {
+            if (sourceNodeRef.current) {
+              try {
+                sourceNodeRef.current.stop();
+              } catch {
+                // ignore already stopped source
+              }
+            }
+            nextStartTimeRef.current = audioContextRef.current?.currentTime || 0;
+            setIsSpeaking(false);
+            setSpeakingVolume(0);
+          } else if (msg.type === 'error') {
+            setError(msg.message || 'Connection error occurred.');
+            setIsConnecting(false);
+          }
+        } catch (err) {
+          console.error('Failed to parse live message:', err);
+        }
+      };
+
+      ws.onerror = () => {
+        setError('Voice connection error occurred.');
+        setIsConnecting(false);
+      };
+
+      ws.onclose = () => {
+        setIsListening(false);
+        setIsSpeaking(false);
+        setIsConnecting(false);
+      };
+    } catch (e) {
+      console.error(e);
+      setError(e instanceof Error ? e.message : 'Failed to start voice session.');
+      setIsConnecting(false);
+      stopSession();
+    }
+  }, [playAudioChunk, voiceName, onVolumeChange, stopSession]);
 
   useEffect(() => {
     if (isOpen) {
@@ -283,67 +349,118 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ isOpen, onClose, onVolu
 
   if (!isOpen) return null;
 
+  const robotState: RobotState = isConnecting
+    ? 'connecting'
+    : isSpeaking
+      ? 'speaking'
+      : isListening
+        ? 'listening'
+        : 'idle';
+
+  const activeAudioLevel = isSpeaking ? speakingVolume : listeningVolume;
+
+  const statusTitle = isConnecting
+    ? 'Connecting...'
+    : isSpeaking
+      ? 'Nexto is Speaking...'
+      : isListening
+        ? 'Listening Closely...'
+        : 'Ready';
+
+  const statusSubtitle = isConnecting
+    ? 'Waking up Nexto for live voice conversation...'
+    : isSpeaking
+      ? 'Nexto is answering your question.'
+      : isListening
+        ? 'Nexto has an ear tilted toward you — speak naturally!'
+        : 'Tap End Call when finished.';
+
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 relative overflow-hidden">
-        <button 
+    <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center z-[90] p-4">
+      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden relative border border-slate-200">
+        <button
           onClick={onClose}
-          className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 transition-colors"
+          className="absolute top-4 right-4 z-20 p-2 rounded-full bg-white/90 text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors shadow-sm"
+          aria-label="Close voice assistant"
         >
-          <X size={24} />
+          <X size={20} />
         </button>
-        
-        <div className="flex flex-col items-center justify-center py-8 space-y-6">
-          <div className="relative">
-            {/* Pulse rings */}
-            {isListening && (
-              <>
-                <div className="absolute inset-0 bg-blue-500 rounded-full opacity-20 animate-ping" style={{ animationDuration: '2s' }}></div>
-                <div className="absolute inset-0 bg-blue-500 rounded-full opacity-10 animate-ping" style={{ animationDuration: '3s', animationDelay: '0.5s' }}></div>
-              </>
-            )}
-            
-            <div 
-              className={`relative z-10 w-24 h-24 rounded-full flex items-center justify-center transition-all duration-300 ${
-                isListening ? 'bg-blue-600 shadow-lg shadow-blue-500/30' : 'bg-gray-200'
-              }`}
-              style={{
-                transform: `scale(${1 + volume / 100})`
-              }}
-            >
-              {isConnecting ? (
-                <Loader2 className="w-10 h-10 text-white animate-spin" />
-              ) : (
-                <Mic className={`w-10 h-10 ${isListening ? 'text-white' : 'text-gray-400'}`} />
-              )}
-            </div>
+
+        {/* 3D Robot Stage */}
+        <div className="relative h-72 sm:h-80 w-full bg-gradient-to-b from-sky-50 via-blue-50/70 to-white border-b border-slate-100">
+          <div className="absolute top-4 left-4 z-10 px-3 py-1 rounded-full bg-white/95 border border-slate-200 shadow-sm text-xs font-semibold text-slate-700">
+            {isConnecting
+              ? 'Connecting'
+              : isSpeaking
+                ? 'Speaking'
+                : isListening
+                  ? 'Listening'
+                  : 'Standby'}
           </div>
 
-          <div className="text-center space-y-2">
-            <h3 className="text-xl font-semibold text-gray-900">
-              {isConnecting ? 'Connecting...' : isListening ? 'Listening...' : 'Ready'}
-            </h3>
-            <p className="text-sm text-gray-500 max-w-xs mx-auto">
-              {isConnecting 
-                ? 'Establishing secure connection to Nexto...' 
-                : 'Speak naturally. Nexto is listening.'}
-            </p>
+          <NextoRobot3D
+            state={robotState}
+            audioLevel={activeAudioLevel}
+            brightness={brightness}
+            activeEmote={activeEmote}
+            emoteTriggerId={emoteTriggerId}
+            onEmoteComplete={() => setActiveEmote(null)}
+            enableOrbit={true}
+            cameraDistance={4.35}
+            cameraY={1.58}
+            targetY={1.34}
+          />
+        </div>
+
+        {/* Status & Emote Controls */}
+        <div className="p-5 space-y-4">
+          <div className="text-center space-y-1">
+            <h3 className="text-lg font-bold text-slate-900">{statusTitle}</h3>
+            <p className="text-xs text-slate-500 max-w-xs mx-auto">{statusSubtitle}</p>
           </div>
 
           {error && (
-            <div className="text-red-500 text-sm bg-red-50 px-4 py-2 rounded-lg">
+            <div className="text-red-600 text-xs bg-red-50 border border-red-200 px-3 py-2 rounded-xl text-center">
               {error}
             </div>
           )}
-        </div>
-        
-        <div className="flex justify-center pt-4 border-t border-gray-100">
-           <button 
-             onClick={onClose}
-             className="px-6 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-full text-sm font-medium transition-colors"
-           >
-             End Call
-           </button>
+
+          {emotes.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-center gap-1">
+                <NextoLogo className="w-4 h-4" brightness={brightness} /> Quick Emotes
+              </div>
+              <div className="flex flex-wrap justify-center gap-1.5 max-h-20 overflow-y-auto py-0.5">
+                {emotes.map((emote) => (
+                  <button
+                    key={emote.id}
+                    onClick={() => {
+                      setActiveEmote(emote);
+                      setEmoteTriggerId((n) => n + 1);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 border transition-all ${
+                      activeEmote?.id === emote.id
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-slate-50 hover:bg-blue-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <span>{emote.icon}</span>
+                    <span>{emote.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-center pt-2 border-t border-slate-100">
+            <button
+              onClick={onClose}
+              className="px-6 py-2.5 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-full text-sm font-semibold transition-colors flex items-center gap-2"
+            >
+              <PhoneOff size={16} />
+              <span>End Call</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

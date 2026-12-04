@@ -1,14 +1,16 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { GoogleGenAI, Chat, GenerateContentResponse } from "@google/genai";
 import { Mic, History, Settings, Trash2, X, Bot, RefreshCw, Maximize2, Minimize2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import type { Message } from './types';
+import type { Message, RobotEmote } from './types';
 import ChatMessage from './components/ChatMessage';
 import ChatInput from './components/ChatInput';
+import NextoRobot3D from './components/NextoRobot3D';
 import NextoLogo from './components/NextoLogo';
 import VoiceAssistant from './components/VoiceAssistant';
-import { SYSTEM_INSTRUCTION } from './constants';
+import SettingsModal from './components/SettingsModal';
+import NextoCodeIDE from './components/nexto-code/NextoCodeIDE';
+import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
 
 const App: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -20,25 +22,41 @@ const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSylhetyAIOpen, setIsSylhetyAIOpen] = useState(false);
   const [isSylhetyAIFullscreen, setIsSylhetyAIFullscreen] = useState(false);
+  const [isCodeOpen, setIsCodeOpen] = useState(false);
   const [appVolume, setAppVolume] = useState(100);
   const [selectedVoice, setSelectedVoice] = useState('Zephyr');
+  const [robotBrightness, setRobotBrightness] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('nexto_robot_brightness_v2');
+      if (saved) {
+        const parsed = Number(saved);
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_ROBOT_BRIGHTNESS;
+  });
+  const [customEmotes, setCustomEmotes] = useState<RobotEmote[]>(() => {
+    try {
+      const saved = localStorage.getItem('nexto_custom_emotes');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
+  const [emoteTriggerId, setEmoteTriggerId] = useState(0);
 
-  const chatRef = useRef<Chat | null>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
+  const lastInputEmoteRef = useRef<number>(0);
 
   const initializeChat = useCallback(() => {
     try {
-      if (!process.env.API_KEY) {
-        throw new Error("API_KEY environment variable is not set.");
-      }
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-      chatRef.current = ai.chats.create({
-        model: 'gemini-3-flash-preview',
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-        },
-      });
-
       const savedMessages = localStorage.getItem('nexto_chat_history');
       if (savedMessages) {
         setMessages(JSON.parse(savedMessages));
@@ -50,7 +68,7 @@ const App: React.FC = () => {
       setError(null);
     } catch (e) {
       console.error(e);
-      setError(e instanceof Error ? e.message : 'Failed to initialize the chat model.');
+      setError(e instanceof Error ? e.message : 'Failed to initialize chat history.');
     }
   }, []);
 
@@ -71,6 +89,52 @@ const App: React.FC = () => {
   }, [messages]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('nexto_robot_brightness_v2', String(robotBrightness));
+    } catch {
+      // ignore storage errors
+    }
+    window.dispatchEvent(new CustomEvent('nexto-brightness-change', { detail: robotBrightness }));
+  }, [robotBrightness]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nexto_custom_emotes', JSON.stringify(customEmotes));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customEmotes]);
+
+  const allEmotes = React.useMemo(() => [...BUILTIN_EMOTES, ...customEmotes], [customEmotes]);
+
+  const handleTriggerEmote = useCallback((emote: RobotEmote) => {
+    setActiveEmote(emote);
+    setEmoteTriggerId((n) => n + 1);
+  }, []);
+
+  const handleTriggerRandomEmote = useCallback(() => {
+    if (allEmotes.length === 0) return;
+    const pool = customEmotes.length > 0 ? customEmotes : allEmotes;
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    handleTriggerEmote(picked);
+  }, [allEmotes, customEmotes, handleTriggerEmote]);
+
+  const handleInputActivity = useCallback(() => {
+    const now = Date.now();
+    if (now - lastInputEmoteRef.current < 3500) return;
+    lastInputEmoteRef.current = now;
+    handleTriggerRandomEmote();
+  }, [handleTriggerRandomEmote]);
+
+  const handleAddCustomEmote = useCallback((emote: RobotEmote) => {
+    setCustomEmotes((prev) => [...prev, emote]);
+  }, []);
+
+  const handleDeleteCustomEmote = useCallback((id: string) => {
+    setCustomEmotes((prev) => prev.filter((e) => e.id !== id));
+  }, []);
+
+  useEffect(() => {
     if (chatContainerRef.current) {
       chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
     }
@@ -81,58 +145,91 @@ const App: React.FC = () => {
 
     setIsLoading(true);
     setError(null);
+    handleTriggerRandomEmote();
 
+    const historySnapshot = messages;
     const userMessage: Message = { role: 'user', content: userInput, image: imageBase64 };
     setMessages(prevMessages => [...prevMessages, userMessage]);
 
+    let addedPlaceholder = false;
+
     try {
-      if (!chatRef.current) {
-        throw new Error('Chat is not initialized.');
-      }
-      
-      let messageContent: string | any[] = userInput;
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          history: historySnapshot,
+          message: userInput,
+          imageBase64,
+        }),
+      });
 
-      if (imageBase64) {
-        // Extract base64 data and mime type
-        const match = imageBase64.match(/^data:(image\/[a-zA-Z]*);base64,([^\"]*)$/);
-        if (match) {
-           const mimeType = match[1];
-           const data = match[2];
-           messageContent = [
-             userInput,
-             {
-               inlineData: {
-                 data,
-                 mimeType
-               }
-             }
-           ];
+      if (!response.ok) {
+        let errText = `Server error (${response.status})`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.error) errText = errJson.error;
+        } catch {
+          // ignore parse failure
         }
+        throw new Error(errText);
       }
 
-      const stream = await chatRef.current.sendMessageStream({ message: messageContent });
-      
+      if (!response.body) {
+        throw new Error('Streaming response body is unavailable.');
+      }
+
       let modelResponse = '';
+      addedPlaceholder = true;
       setMessages(prev => [...prev, { role: 'model', content: '' }]);
 
-      for await (const chunk of stream) {
-        const c = chunk as GenerateContentResponse;
-        const chunkText = c.text;
-        if(chunkText){
-          modelResponse += chunkText;
-          setMessages(prev => {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const jsonStr = trimmed.slice(5).trim();
+          if (!jsonStr) continue;
+
+          const event = JSON.parse(jsonStr) as { text?: string; error?: string; done?: boolean };
+          if (event.error) {
+            throw new Error(event.error);
+          }
+          if (event.text) {
+            modelResponse += event.text;
+            setMessages(prev => {
               const newMessages = [...prev];
-              newMessages[newMessages.length - 1].content = modelResponse;
+              newMessages[newMessages.length - 1] = {
+                ...newMessages[newMessages.length - 1],
+                content: modelResponse,
+              };
               return newMessages;
-          });
+            });
+          }
         }
       }
-
     } catch (e) {
       const errorMessage = e instanceof Error ? e.message : 'An unknown error occurred.';
       console.error(e);
       setError(`Error: ${errorMessage}`);
-      setMessages(prev => [...prev, { role: 'model', content: `Sorry, I ran into an error: ${errorMessage}` }]);
+      setMessages(prev => {
+        if (addedPlaceholder && prev.length > 0 && prev[prev.length - 1].role === 'model' && !prev[prev.length - 1].content) {
+          const updated = [...prev];
+          updated[updated.length - 1] = { role: 'model', content: `Sorry, I ran into an error: ${errorMessage}` };
+          return updated;
+        }
+        return [...prev, { role: 'model', content: `Sorry, I ran into an error: ${errorMessage}` }];
+      });
     } finally {
       setIsLoading(false);
     }
@@ -141,8 +238,20 @@ const App: React.FC = () => {
   return (
     <div className="flex flex-col h-screen bg-[#F9FAFB] text-gray-800 font-sans">
       <header className="bg-white p-4 border-b border-gray-200 shadow-sm flex justify-between items-center z-[60] sticky top-0">
-        <div className="flex items-center gap-3">
-          <NextoLogo />
+        <div className="flex items-center gap-2.5">
+          <div className="w-12 h-14 flex-shrink-0">
+            <NextoRobot3D
+              state={isLoading ? 'thinking' : 'idle'}
+              brightness={robotBrightness}
+              activeEmote={activeEmote}
+              emoteTriggerId={emoteTriggerId}
+              onEmoteComplete={() => setActiveEmote(null)}
+              enableOrbit={false}
+              cameraDistance={4.85}
+              cameraY={1.5}
+              targetY={1.34}
+            />
+          </div>
           <div>
             <h1 className="text-xl font-bold text-gray-800">Nexto</h1>
             <p className="text-sm text-gray-500 flex items-center">
@@ -151,10 +260,18 @@ const App: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3">
+          <button
+            onClick={() => setIsCodeOpen(true)}
+            className="px-2.5 py-1 text-[10px] sm:text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 transition-colors rounded-full flex items-center gap-1.5 border border-slate-700 shadow-sm whitespace-nowrap shrink-0"
+            aria-label="Open Nexto Code"
+          >
+            <NextoLogo className="w-4 h-4" brightness={robotBrightness} />
+            <span>Nexto Code</span>
+          </button>
           <button 
             onClick={() => setIsSylhetyAIOpen(true)}
-            className="px-2 py-1 text-[10px] sm:text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 transition-colors rounded-full flex items-center gap-1 border border-blue-200 shadow-sm whitespace-nowrap"
+            className="px-2 py-1 text-[10px] sm:text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 transition-colors rounded-full flex items-center gap-1 border border-blue-200 shadow-sm whitespace-nowrap shrink-0"
             aria-label="Switch to Sylhety"
           >
             <Bot size={12} />
@@ -210,6 +327,9 @@ const App: React.FC = () => {
             key={index}
             message={msg}
             isLoading={isLoading && index === messages.length - 1}
+            brightness={robotBrightness}
+            activeEmote={activeEmote}
+            emoteTriggerId={emoteTriggerId}
           />
         ))}
       </main>
@@ -222,10 +342,14 @@ const App: React.FC = () => {
 
       <footer className="p-4 bg-white/80 backdrop-blur-sm border-t border-gray-200 z-20">
         <div className="max-w-3xl mx-auto">
-          <ChatInput onSendMessage={handleSendMessage} isLoading={isLoading} />
+          <ChatInput
+            onSendMessage={handleSendMessage}
+            isLoading={isLoading}
+            onInputActivity={handleInputActivity}
+          />
         </div>
       </footer>
-      
+
       <VoiceAssistant 
         isOpen={isVoiceOpen} 
         onClose={() => {
@@ -235,6 +359,8 @@ const App: React.FC = () => {
         onVolumeChange={setVoiceVolume}
         volume={appVolume}
         voiceName={selectedVoice}
+        brightness={robotBrightness}
+        emotes={allEmotes}
       />
 
       {/* History Sidebar */}
@@ -289,83 +415,21 @@ const App: React.FC = () => {
       </AnimatePresence>
 
       {/* Settings Modal */}
-      <AnimatePresence>
-        {isSettingsOpen && (
-          <div className="fixed inset-0 flex items-center justify-center z-[100] p-4">
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsSettingsOpen(false)}
-              className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-            />
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 overflow-hidden"
-            >
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-xl font-bold flex items-center gap-2">
-                  <Settings size={24} /> Controls
-                </h2>
-                <button onClick={() => setIsSettingsOpen(false)} className="p-1 hover:bg-gray-100 rounded-full">
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div className="space-y-6">
-                <div className="space-y-3">
-                  <label className="text-sm font-medium text-gray-700 flex justify-between">
-                    Voice Volume <span>{appVolume}%</span>
-                  </label>
-                  <input 
-                    type="range" 
-                    min="0" 
-                    max="100" 
-                    value={appVolume} 
-                    onChange={(e) => setAppVolume(parseInt(e.target.value))}
-                    className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
-                  />
-                </div>
-
-                <div className="space-y-3">
-                  <label className="text-sm font-medium text-gray-700">Voice Selection</label>
-                  <select 
-                    value={selectedVoice}
-                    onChange={(e) => setSelectedVoice(e.target.value)}
-                    className="w-full p-2 border rounded-lg bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                  >
-                    <option value="Zephyr">Zephyr (Default)</option>
-                    <option value="Puck">Puck (Soft)</option>
-                    <option value="Charon">Charon (Deep)</option>
-                    <option value="Kore">Kore (Clear)</option>
-                    <option value="Fenrir">Fenrir (Strong)</option>
-                  </select>
-                </div>
-
-                <div className="pt-4 border-t">
-                  <button 
-                    onClick={() => {
-                      const data = JSON.stringify(messages, null, 2);
-                      const blob = new Blob([data], { type: 'application/json' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `nexto-history-${new Date().toISOString().split('T')[0]}.json`;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                    className="w-full py-2 bg-blue-600 text-white hover:bg-blue-700 rounded-lg flex items-center justify-center gap-2 transition-colors font-medium"
-                  >
-                    Save History to File
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        appVolume={appVolume}
+        onAppVolumeChange={setAppVolume}
+        selectedVoice={selectedVoice}
+        onSelectedVoiceChange={setSelectedVoice}
+        robotBrightness={robotBrightness}
+        onRobotBrightnessChange={setRobotBrightness}
+        allEmotes={allEmotes}
+        onAddCustomEmote={handleAddCustomEmote}
+        onDeleteCustomEmote={handleDeleteCustomEmote}
+        onPlayEmote={handleTriggerEmote}
+        messages={messages}
+      />
 
       {/* Sylhety AI Modal */}
       <AnimatePresence>
@@ -449,6 +513,13 @@ const App: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Nexto Code Vibe Coding IDE */}
+      <NextoCodeIDE
+        isOpen={isCodeOpen}
+        onClose={() => setIsCodeOpen(false)}
+        brightness={robotBrightness}
+      />
     </div>
   );
 };

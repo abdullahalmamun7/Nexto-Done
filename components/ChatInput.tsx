@@ -10,9 +10,10 @@ const hasSpeechRecognition = !!SpeechRecognition;
 interface ChatInputProps {
   onSendMessage: (message: string, imageBase64?: string) => void;
   isLoading: boolean;
+  onInputActivity?: () => void;
 }
 
-const ChatInput: React.FC<ChatInputProps> = ({ onSendMessage, isLoading }) => {
+const ChatInput: React.FC<ChatInputProps> = ({ onSendMessage, isLoading, onInputActivity }) => {
   const [input, setInput] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
@@ -64,6 +65,7 @@ const ChatInput: React.FC<ChatInputProps> = ({ onSendMessage, isLoading }) => {
     } else {
       setInput(''); // Clear input before starting new recognition
       recognitionRef.current.start();
+      onInputActivity?.();
     }
     setIsListening(!isListening);
   };
@@ -74,6 +76,7 @@ const ChatInput: React.FC<ChatInputProps> = ({ onSendMessage, isLoading }) => {
       const reader = new FileReader();
       reader.onloadend = () => {
         setSelectedImage(reader.result as string);
+        onInputActivity?.();
       };
       reader.readAsDataURL(file);
     }
@@ -135,7 +138,12 @@ const ChatInput: React.FC<ChatInputProps> = ({ onSendMessage, isLoading }) => {
           <input
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (e.target.value.trim().length > 0) {
+                onInputActivity?.();
+              }
+            }}
             onKeyDown={handleKeyDown}
             placeholder={isListening ? "Listening..." : "Message Nexto..."}
             disabled={isLoading}
