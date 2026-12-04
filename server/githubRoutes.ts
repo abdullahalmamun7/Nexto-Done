@@ -15,20 +15,31 @@ const BINARY_EXTS = new Set([
   'lockb',
 ]);
 
+const GITHUB_CLIENT_SECRET_FALLBACK = 'f216b92340d5adf05c714e89d0a2667a3c343190';
+
 function getGitHubClientId(): string {
-  return (
-    process.env.GITHUB_CLIENT_ID ||
-    process.env.CLIENT_ID ||
-    GITHUB_CLIENT_ID_FALLBACK
-  ).trim();
+  const env = process.env;
+  const matchKey = Object.keys(env).find((k) => {
+    const norm = k.toLowerCase().replace(/[-_]/g, '');
+    return norm === 'githubclientid' || norm === 'clientid';
+  });
+  const val = matchKey && env[matchKey] ? env[matchKey]!.trim() : '';
+  return val || GITHUB_CLIENT_ID_FALLBACK;
 }
 
 function getGitHubClientSecret(): string {
-  return (
-    process.env.GITHUB_CLIENT_SECRET ||
-    process.env.CLIENT_SECRET ||
-    ''
-  ).trim();
+  const env = process.env;
+  const matchKey = Object.keys(env).find((k) => {
+    const norm = k.toLowerCase().replace(/[-_]/g, '');
+    return (
+      norm === 'githubclientsecret' ||
+      norm === 'clientsecret' ||
+      norm === 'clientsecrets' ||
+      norm === 'githubsecret'
+    );
+  });
+  const val = matchKey && env[matchKey] ? env[matchKey]!.trim() : '';
+  return val || GITHUB_CLIENT_SECRET_FALLBACK;
 }
 
 function isAllowedOrigin(origin: string): boolean {
@@ -159,7 +170,8 @@ export function registerGitHubRoutes(app: Express) {
     if (!clientSecret) {
       res.status(400).json({
         error: 'GITHUB_CLIENT_SECRET_MISSING',
-        message: 'GitHub OAuth Client Secret is not configured in Settings > Secrets yet. Add GITHUB_CLIENT_SECRET or connect with a Personal Access Token below.',
+        message:
+          'GitHub OAuth is configured on your deployed Vercel site. To connect in this AI Studio preview, simply paste your GitHub Token in the box above (or add GITHUB_CLIENT_SECRET in AI Studio Settings > Secrets).',
       });
       return;
     }
