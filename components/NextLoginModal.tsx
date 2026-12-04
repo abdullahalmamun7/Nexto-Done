@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ExternalLink, ShieldCheck, Sparkles, Loader2 } from 'lucide-react';
+import { ExternalLink, Sparkles, Loader2 } from 'lucide-react';
 import NextoLogo from './NextoLogo';
 
 interface NextLoginModalProps {
@@ -76,46 +76,42 @@ export default function NextLoginModal({ onLoginSuccess, isOpen }: NextLoginModa
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-[100] p-4">
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
-        {/* Header gradient banner */}
-        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 p-6 text-white text-center relative">
-          <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/10 text-[10px] font-semibold text-sky-300 tracking-wide uppercase flex items-center gap-1">
-            <ShieldCheck size={12} /> Production SSO
+    <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center z-[100] p-4">
+      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
+        {/* Clean minimal header matching app theme */}
+        <div className="p-6 pb-2 text-center relative">
+          <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center shadow-sm">
+            <NextoLogo className="w-8 h-8 text-blue-600" />
           </div>
 
-          <div className="w-16 h-16 mx-auto mb-3 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shadow-inner">
-            <NextoLogo className="w-10 h-10 text-white" />
-          </div>
-
-          <h2 className="text-xl font-bold tracking-tight">Nexto AI Authentication</h2>
-          <p className="text-xs text-slate-300 mt-1 max-w-xs mx-auto">
-            Please log in with your official Next account to securely access Nexto AI.
+          <h2 className="text-lg font-bold text-slate-900 tracking-tight">Nexto AI Authentication</h2>
+          <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
+            Log in with your official Next account to continue.
           </p>
         </div>
 
         {/* Content body */}
-        <div className="p-6 space-y-5">
+        <div className="p-6 pt-4 space-y-4">
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs text-center font-medium">
               {error}
             </div>
           )}
 
-          <div className="space-y-4">
+          <div className="space-y-3">
             <button
               type="button"
               disabled={isLoading}
               onClick={handleContinueWithNext}
-              className="w-full py-3.5 px-5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-2xl font-bold text-sm shadow-lg hover:shadow-xl transition-all flex items-center justify-center gap-2.5 disabled:opacity-60 cursor-pointer"
+              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
             >
               {isLoading ? (
-                <Loader2 size={18} className="animate-spin" />
+                <Loader2 size={16} className="animate-spin" />
               ) : (
-                <Sparkles size={18} className="text-sky-200" />
+                <Sparkles size={16} className="text-sky-200" />
               )}
               <span>Continue with Next</span>
-              <ExternalLink size={15} className="opacity-70 ml-auto" />
+              <ExternalLink size={14} className="opacity-70 ml-auto" />
             </button>
 
             <div className="text-center">
@@ -125,13 +121,9 @@ export default function NextLoginModal({ onLoginSuccess, isOpen }: NextLoginModa
                 rel="noreferrer"
                 className="text-[11px] text-slate-400 hover:text-blue-600 underline transition-colors"
               >
-                Official Next Website (next-nexto.vercel.app)
+                next-nexto.vercel.app
               </a>
             </div>
-          </div>
-
-          <div className="text-[11px] text-slate-400 text-center leading-relaxed border-t border-slate-100 pt-4">
-            Secured with HMAC-SHA256 token signature verification via <code className="text-slate-600 font-mono">NEXT_SSO_SECRET</code>.
           </div>
         </div>
       </div>
