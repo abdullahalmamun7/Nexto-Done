@@ -146,7 +146,6 @@ function createSignedState(): string {
 function verifyState(state: string, cookieState?: string): boolean {
   if (!state || typeof state !== 'string') return false;
 
-  // If the browser sent the state cookie, enforce timing-safe equality with query state
   if (cookieState) {
     const a = Buffer.from(state);
     const b = Buffer.from(cookieState);
@@ -155,7 +154,6 @@ function verifyState(state: string, cookieState?: string): boolean {
     }
   }
 
-  // Always verify cryptographic HMAC signature and 10-minute expiration
   const parts = state.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sigB64] = parts;
@@ -342,7 +340,6 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string, 
 }
 
 export function registerNextAuthRoutes(app: Express) {
-  // 1. Generate Next SSO authorize URL and set state cookie
   app.get('/api/auth/next/url', (req: Request, res: Response) => {
     try {
       const ssoUrl = getNextSsoUrl();
@@ -370,7 +367,6 @@ export function registerNextAuthRoutes(app: Express) {
     }
   });
 
-  // 2. Direct redirect endpoint (alternative to popup URL)
   app.get('/api/auth/next/login', (req: Request, res: Response) => {
     const ssoUrl = getNextSsoUrl();
     const redirectUri = resolveCallbackUrl(req);
@@ -391,13 +387,11 @@ export function registerNextAuthRoutes(app: Express) {
     res.redirect(302, `${ssoUrl}/sso/authorize?${params.toString()}`);
   });
 
-  // 3. Callback route receiving signed HS256 JWT token and state from Next
   app.get(['/api/auth/next/callback', '/api/auth/next/callback/'], (req: Request, res: Response) => {
     const isHttps = isHttpsRequest(req);
     const cookies = parseCookies(req);
     const cookieState = cookies['next_sso_state'];
 
-    // Clear state cookie immediately (single-use)
     appendCookie(res, 'next_sso_state', '', { maxAgeSec: 0, isHttps });
 
     const authError =
@@ -469,7 +463,6 @@ export function registerNextAuthRoutes(app: Express) {
     }
   });
 
-  // 4. Current authenticated Next user
   app.get('/api/auth/me', (req: Request, res: Response) => {
     const cookies = parseCookies(req);
     const sessionCookie = cookies['nexto_sso_session'];
@@ -487,7 +480,6 @@ export function registerNextAuthRoutes(app: Express) {
     res.json({ user });
   });
 
-  // 5. Logout (verifies same-origin when Origin header is present)
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const origin = req.headers.origin;
     const host = (typeof req.headers['x-forwarded-host'] === 'string'

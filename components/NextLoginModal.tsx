@@ -159,7 +159,6 @@ export default function NextLoginModal({
   return (
     <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[100] p-4">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden border border-slate-200">
-        {/* Clean Robot Stage matching app's sky/white theme */}
         <div className="relative h-56 w-full bg-gradient-to-b from-sky-50 via-blue-50/50 to-white border-b border-slate-100">
           <NextoRobot3D
             state={isLoading ? 'thinking' : 'idle'}
@@ -171,7 +170,6 @@ export default function NextLoginModal({
           />
         </div>
 
-        {/* Clean Content Body */}
         <div className="p-6 space-y-4">
           <div className="text-center space-y-1">
             <div className="flex items-center justify-center gap-1.5">

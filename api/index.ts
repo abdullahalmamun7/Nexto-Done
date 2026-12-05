@@ -55,14 +55,25 @@ export default function handler(req: any, res: any) {
       req.url = `/api/health${parsedUrl.search}`;
     }
 
+    if (!req.url.startsWith('/api') && !req.url.startsWith('/auth')) {
+      req.url = '/api' + (req.url.startsWith('/') ? req.url : '/' + req.url);
+    }
+
     const app = getApp();
     return app(req, res);
   } catch (err) {
     console.error('Serverless API initialization/dispatch error:', err);
     if (!res.headersSent) {
-      res.status(500).json({
+      const payload = JSON.stringify({
         error: err instanceof Error ? err.message : 'Internal server error',
       });
+      if (typeof res.status === 'function') {
+        res.status(500).json(JSON.parse(payload));
+      } else {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(payload);
+      }
     }
   }
 }

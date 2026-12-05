@@ -60,14 +60,6 @@ export function createApp(): Express {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
-  // Normalize request URLs so routes match whether called directly or rewritten by Vercel
-  app.use((req, _res, next) => {
-    if (!req.url.startsWith('/api') && !req.url.startsWith('/auth')) {
-      req.url = '/api' + (req.url.startsWith('/') ? req.url : '/' + req.url);
-    }
-    next();
-  });
-
   app.get(['/api', '/api/', '/api/health'], (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
   });
@@ -166,14 +158,12 @@ export function createApp(): Express {
     }
   });
 
-  // Catch-all handler for unhandled API endpoints to prevent serverless function hangs
-  app.use((req: Request, res: Response) => {
+  app.use('/api', (req: Request, res: Response) => {
     if (!res.headersSent) {
-      res.status(404).json({ error: `API route not found: ${req.method} ${req.url}` });
+      res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl || req.url}` });
     }
   });
 
-  // Global error handler
   app.use((err: unknown, _req: Request, res: Response, _next: unknown) => {
     console.error('Unhandled API server error:', err);
     if (!res.headersSent) {
