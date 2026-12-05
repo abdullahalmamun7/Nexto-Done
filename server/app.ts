@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type Response } from 'express';
 import {
   GoogleGenAI,
+  ThinkingLevel,
   type Content,
   type GenerateContentResponse,
   type Part,
@@ -12,6 +13,19 @@ import { registerCodeAgentRoutes } from './codeAgentRoutes.js';
 import { registerNextAuthRoutes } from './nextAuthRoutes.js';
 
 const IMAGE_DATA_URL_RE = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/;
+const ALLOWED_TTS_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/wav',
+  'audio/wave',
+  'audio/x-wav',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/mp4',
+]);
+
+let cachedTtsAi: GoogleGenAI | null = null;
 
 export function getAiClient(apiVersion?: string): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
@@ -27,6 +41,13 @@ export function getAiClient(apiVersion?: string): GoogleGenAI {
       },
     },
   });
+}
+
+export function getTtsAiClient(): GoogleGenAI {
+  if (!cachedTtsAi) {
+    cachedTtsAi = getAiClient('v1beta');
+  }
+  return cachedTtsAi;
 }
 
 export function buildPartsFromInput(text: string, imageBase64?: string): Part[] {
@@ -73,11 +94,15 @@ export function createApp(): Express {
       history?: Message[];
       message?: string;
       imageBase64?: string;
+      voiceMode?: boolean;
+      language?: string;
     };
 
     const userMessageText = typeof body?.message === 'string' ? body.message : '';
     const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64 : undefined;
     const rawHistory = Array.isArray(body?.history) ? body.history : [];
+    const voiceMode = Boolean(body?.voiceMode);
+    const voiceLang = body?.language === 'bn-BD' ? 'bn-BD' : 'en-US';
 
     if (!userMessageText.trim() && !imageBase64) {
       res.status(400).json({ error: 'A message or image is required.' });
@@ -128,12 +153,19 @@ export function createApp(): Express {
       }
     });
 
+    const effectiveInstruction = voiceMode
+      ? voiceLang === 'bn-BD'
+        ? `${SYSTEM_INSTRUCTION}\n\nVOICE ASSISTANT MODE (BANGLA): You MUST reply strictly in natural, fluent, polite Bengali (বাংলা ভাষায় ও বাংলা অক্ষরে উত্তর দিন), even if the user greets briefly or mixes English words. Keep responses clear and spoken-friendly (1 to 4 sentences), with no markdown formatting, asterisks, or emojis.`
+        : `${SYSTEM_INSTRUCTION}\n\nVOICE ASSISTANT MODE (ENGLISH): You MUST reply strictly in natural, fluent, polite English. Keep responses clear and spoken-friendly (1 to 4 sentences), with no markdown formatting, asterisks, or emojis.`
+      : SYSTEM_INSTRUCTION;
+
     try {
       const stream = await ai.models.generateContentStream({
         model: 'gemini-4-hydrogen',
         contents,
         config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
+          systemInstruction: effectiveInstruction,
+          ...(voiceMode ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         },
       });
 
@@ -155,6 +187,104 @@ export function createApp(): Express {
         res.write(`data: ${JSON.stringify({ error: formatErrorMessage(err) })}\n\n`);
         res.end();
       }
+    }
+  });
+
+  app.post(['/api/voice/tts', '/api/tts'], async (req: Request, res: Response) => {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const requestedVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Zephyr';
+    const voiceName = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Zephyr';
+    const lang = req.body?.language === 'bn-BD' ? 'bn-BD' : 'en-US';
+
+    if (!rawText) {
+      res.status(400).json({ error: 'Text is required for speech synthesis.' });
+      return;
+    }
+
+    const clippedText = rawText.slice(0, 1200);
+
+    try {
+      const ttsAi = getTtsAiClient();
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: clippedText,
+                speechMetadata: {
+                  style:
+                    lang === 'bn-BD'
+                      ? 'Clear, warm, natural Bangladeshi Bengali conversational assistant voice'
+                      : 'Clear, warm, natural English conversational assistant voice',
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const base64Audio =
+        response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData?.data;
+
+      if (!base64Audio) {
+        res.status(502).json({ error: 'No audio returned from speech model.' });
+        return;
+      }
+
+      res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+    } catch (err) {
+      console.error('Gemini TTS error:', err);
+      res.status(500).json({ error: formatErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/voice/transcribe', async (req: Request, res: Response) => {
+    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    const rawMimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/wav';
+    const mimeType = ALLOWED_AUDIO_MIME_TYPES.has(rawMimeType) ? rawMimeType : 'audio/wav';
+    const lang = req.body?.language === 'bn-BD' ? 'bn-BD' : 'en-US';
+
+    if (!audioBase64) {
+      res.status(400).json({ error: 'Audio data is required.' });
+      return;
+    }
+
+    try {
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: audioBase64,
+              },
+            },
+            {
+              text:
+                lang === 'bn-BD'
+                  ? 'Transcribe the spoken audio accurately in Bengali (Bangla) script, or English if spoken in English. Return only the exact words spoken with no extra commentary. If silent or unintelligible noise, return an empty string.'
+                  : 'Transcribe the spoken audio accurately in English. Return only the exact words spoken with no extra commentary. If silent or unintelligible noise, return an empty string.',
+            },
+          ],
+        },
+      });
+
+      res.json({ text: (response.text || '').trim() });
+    } catch (err) {
+      console.error('Audio transcription error:', err);
+      res.status(500).json({ error: formatErrorMessage(err) });
     }
   });
 

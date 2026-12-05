@@ -1,5 +1,15 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, PhoneOff, RefreshCw, Mic, Check, Loader2, Globe } from 'lucide-react';
+import {
+  X,
+  PhoneOff,
+  RefreshCw,
+  Mic,
+  Check,
+  Loader2,
+  Globe,
+  Smile,
+  ChevronDown,
+} from 'lucide-react';
 import type { Message, RobotEmote, RobotState } from '../types';
 import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
 import NextoRobot3D from './NextoRobot3D';
@@ -16,10 +26,59 @@ interface VoiceAssistantProps {
   emotes?: RobotEmote[];
 }
 
+type VoiceLang = 'bn-BD' | 'en-US';
+
 const SPEECH_RMS_THRESHOLD = 0.015;
 const BARGE_IN_RMS_THRESHOLD = 0.048;
 const AUTO_SILENCE_MS = 1100;
-const FALLBACK_SILENCE_MS = 1050;
+const FALLBACK_SILENCE_MS = 1000;
+
+function encodePcm16WavBase64(chunks: Int16Array[], sampleRate = 16000): string {
+  let totalSamples = 0;
+  for (const chunk of chunks) {
+    totalSamples += chunk.length;
+  }
+  const dataByteLength = totalSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataByteLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataByteLength, true);
+
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      view.setInt16(offset, chunk[i], true);
+      offset += 2;
+    }
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const blockSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += blockSize) {
+    const slice = bytes.subarray(i, Math.min(i + blockSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return window.btoa(binary);
+}
 
 const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   isOpen,
@@ -41,7 +100,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   const [liveTranscript, setLiveTranscript] = useState('');
   const [nextoReply, setNextoReply] = useState('');
-  const [speechLang, setSpeechLang] = useState<'bn-BD' | 'en-US'>('bn-BD');
+  const [speechLang, setSpeechLang] = useState<VoiceLang>('en-US');
+  const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
+  const [isEmoteMenuOpen, setIsEmoteMenuOpen] = useState(false);
 
   const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
@@ -49,6 +110,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const audioContextRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const recorderProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const recorderSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const recognitionRef = useRef<any>(null);
   const nextStartTimeRef = useRef<number>(0);
@@ -57,27 +120,34 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const monitorRafRef = useRef<number>(0);
   const appVolumeRef = useRef<number>(appVolume);
+  const voiceNameRef = useRef<string>(voiceName);
   const emotesRef = useRef<RobotEmote[]>(emotes);
   const isFallbackRef = useRef<boolean>(false);
   const isSpeakingRef = useRef<boolean>(false);
   const isThinkingRef = useRef<boolean>(false);
   const manualTurnActiveRef = useRef<boolean>(false);
   const isOpenRef = useRef<boolean>(isOpen);
+  const sessionGenerationRef = useRef<number>(0);
 
   // Live WS turn-detection refs
   const hasSpokenInTurnRef = useRef<boolean>(false);
   const lastSpeechAtRef = useRef<number>(0);
   const wsSilenceSentRef = useRef<boolean>(false);
 
-  // Web Speech fallback refs
-  const speechLangRef = useRef<'bn-BD' | 'en-US'>(speechLang);
+  // Fallback voice refs
+  const speechLangRef = useRef<VoiceLang>(speechLang);
   const committedTranscriptRef = useRef<string>('');
   const transcriptRef = useRef<string>('');
   const lastResultTextRef = useRef<string>('');
   const silenceTimeoutRef = useRef<any>(null);
+  const recognitionRestartTimeoutRef = useRef<any>(null);
   const speechWatchdogRef = useRef<any>(null);
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const askNextoRef = useRef<((query: string) => Promise<void>) | null>(null);
+  const submitRecorderTurnRef = useRef<(() => Promise<void>) | null>(null);
+  const isRecorderModeRef = useRef<boolean>(false);
+  const recordedPcmChunksRef = useRef<Int16Array[]>([]);
   const voiceHistoryRef = useRef<Message[]>([]);
 
   useEffect(() => {
@@ -86,10 +156,19 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   useEffect(() => {
     speechLangRef.current = speechLang;
-    if (recognitionRef.current) {
+    if (recognitionRef.current && isFallbackRef.current) {
       recognitionRef.current.lang = speechLang;
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore abort error
+      }
     }
   }, [speechLang]);
+
+  useEffect(() => {
+    voiceNameRef.current = voiceName;
+  }, [voiceName]);
 
   useEffect(() => {
     emotesRef.current = emotes;
@@ -124,6 +203,23 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     return float32;
   };
 
+  const downsampleFloat32 = (inputData: Float32Array, sourceRate: number, targetRate = 16000) => {
+    if (sourceRate === targetRate) return inputData;
+    const ratio = sourceRate / targetRate;
+    const newLength = Math.max(1, Math.round(inputData.length / ratio));
+    const result = new Float32Array(newLength);
+    for (let i = 0; i < newLength; i++) {
+      const originalIndex = i * ratio;
+      const index1 = Math.floor(originalIndex);
+      const index2 = Math.min(inputData.length - 1, Math.ceil(originalIndex));
+      const fraction = originalIndex - index1;
+      const val1 = inputData[index1] || 0;
+      const val2 = inputData[index2] || 0;
+      result[i] = val1 + (val2 - val1) * fraction;
+    }
+    return result;
+  };
+
   const arrayBufferToBase64 = (buffer: ArrayBuffer) => {
     let binary = '';
     const bytes = new Uint8Array(buffer);
@@ -144,16 +240,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     return bytes.buffer;
   };
 
-  const playAudioChunk = useCallback((audioData: Float32Array) => {
-    if (!audioContextRef.current) return;
-
-    const audioContext = audioContextRef.current;
-    const buffer = audioContext.createBuffer(1, audioData.length, 24000);
-    buffer.getChannelData(0).set(audioData);
-
-    const source = audioContext.createBufferSource();
-    source.buffer = buffer;
-
+  const ensureOutputNodes = useCallback((audioContext: AudioContext) => {
     if (!gainNodeRef.current) {
       gainNodeRef.current = audioContext.createGain();
       const analyser = audioContext.createAnalyser();
@@ -163,49 +250,116 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       gainNodeRef.current.connect(analyser);
       analyser.connect(audioContext.destination);
     }
-
     gainNodeRef.current.gain.value = appVolumeRef.current / 100;
-    source.connect(gainNodeRef.current);
+    return gainNodeRef.current;
+  }, []);
 
-    const currentTime = audioContext.currentTime;
-    if (nextStartTimeRef.current < currentTime) {
-      nextStartTimeRef.current = currentTime;
+  const playAudioChunk = useCallback(
+    (audioData: Float32Array) => {
+      if (!audioContextRef.current) return;
+
+      const audioContext = audioContextRef.current;
+      const buffer = audioContext.createBuffer(1, audioData.length, 24000);
+      buffer.getChannelData(0).set(audioData);
+
+      const source = audioContext.createBufferSource();
+      source.buffer = buffer;
+
+      const gainNode = ensureOutputNodes(audioContext);
+      source.connect(gainNode);
+
+      const currentTime = audioContext.currentTime;
+      if (nextStartTimeRef.current < currentTime) {
+        nextStartTimeRef.current = currentTime;
+      }
+
+      source.start(nextStartTimeRef.current);
+      nextStartTimeRef.current += buffer.duration;
+      sourceNodeRef.current = source;
+    },
+    [ensureOutputNodes],
+  );
+
+  const stopRecorderCapture = useCallback(() => {
+    if (recorderProcessorRef.current) {
+      try {
+        recorderProcessorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      recorderProcessorRef.current = null;
     }
-
-    source.start(nextStartTimeRef.current);
-    nextStartTimeRef.current += buffer.duration;
-    sourceNodeRef.current = source;
+    if (recorderSourceRef.current) {
+      try {
+        recorderSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      recorderSourceRef.current = null;
+    }
+    recordedPcmChunksRef.current = [];
   }, []);
 
   const stopSession = useCallback(() => {
+    sessionGenerationRef.current += 1;
+
     if (silenceTimeoutRef.current) {
       clearTimeout(silenceTimeoutRef.current);
       silenceTimeoutRef.current = null;
     }
+    if (recognitionRestartTimeoutRef.current) {
+      clearTimeout(recognitionRestartTimeoutRef.current);
+      recognitionRestartTimeoutRef.current = null;
+    }
     if (speechWatchdogRef.current) {
       clearTimeout(speechWatchdogRef.current);
       speechWatchdogRef.current = null;
+    }
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
     }
     if (monitorRafRef.current) {
       cancelAnimationFrame(monitorRafRef.current);
       monitorRafRef.current = 0;
     }
     if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
       try {
-        recognitionRef.current.abort();
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.abort();
       } catch {
         // ignore
       }
-      recognitionRef.current = null;
     }
     if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
     }
     activeUtteranceRef.current = null;
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.stop();
+      } catch {
+        // ignore
+      }
+      sourceNodeRef.current = null;
+    }
     if (processorRef.current) {
-      processorRef.current.disconnect();
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
       processorRef.current = null;
     }
+    stopRecorderCapture();
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
@@ -228,9 +382,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }
     gainNodeRef.current = null;
     outputAnalyserRef.current = null;
-    sourceNodeRef.current = null;
     nextStartTimeRef.current = 0;
     isFallbackRef.current = false;
+    isRecorderModeRef.current = false;
     isSpeakingRef.current = false;
     isThinkingRef.current = false;
     manualTurnActiveRef.current = false;
@@ -238,11 +392,14 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     lastSpeechAtRef.current = 0;
     wsSilenceSentRef.current = false;
     askNextoRef.current = null;
+    submitRecorderTurnRef.current = null;
     committedTranscriptRef.current = '';
     transcriptRef.current = '';
     lastResultTextRef.current = '';
     voiceHistoryRef.current = [];
     setManualTurnActive(false);
+    setIsLangMenuOpen(false);
+    setIsEmoteMenuOpen(false);
     setLiveTranscript('');
     setNextoReply('');
     setIsThinking(false);
@@ -252,11 +409,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     setListeningVolume(0);
     setSpeakingVolume(0);
     onVolumeChange?.(0);
-  }, [onVolumeChange]);
+  }, [onVolumeChange, stopRecorderCapture]);
 
-  // Fast, responsive voice mode for Vercel Serverless and browsers without persistent WebSocket
-  const startWebSpeechFallback = useCallback(
-    (audioContext: AudioContext, stream: MediaStream) => {
+  // Responsive Voice Mode for Vercel / Browsers without persistent WebSocket
+  const startVoiceFallback = useCallback(
+    (audioContext: AudioContext, initialStream: MediaStream) => {
       if (monitorRafRef.current) {
         cancelAnimationFrame(monitorRafRef.current);
         monitorRafRef.current = 0;
@@ -272,52 +429,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         setEmoteTriggerId((n) => n + 1);
       }
 
-      const source = audioContext.createMediaStreamSource(stream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.5;
-      source.connect(analyser);
-
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      const updateMicVolume = () => {
-        if (!audioContextRef.current || !isFallbackRef.current) return;
-        if (isSpeakingRef.current || isThinkingRef.current) {
-          monitorRafRef.current = requestAnimationFrame(updateMicVolume);
-          return;
-        }
-        analyser.getByteFrequencyData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          sum += dataArray[i];
-        }
-        const avg = sum / dataArray.length;
-        const volume = Math.min(100, Math.round((avg / 255) * 160));
-        setListeningVolume(volume);
-        onVolumeChange?.(volume);
-        monitorRafRef.current = requestAnimationFrame(updateMicVolume);
-      };
-      monitorRafRef.current = requestAnimationFrame(updateMicVolume);
-
-      const SpeechRecognitionClass =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-      if (!SpeechRecognitionClass) {
-        setError(
-          'Speech recognition is not supported on this browser. Please use Google Chrome or Safari for voice mode.',
-        );
-        return;
-      }
-
-      const recognition = new SpeechRecognitionClass();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = speechLangRef.current || 'bn-BD';
-      recognitionRef.current = recognition;
-
       const resumeListening = () => {
         if (!isOpenRef.current || !isFallbackRef.current) return;
         isSpeakingRef.current = false;
         isThinkingRef.current = false;
+        hasSpokenInTurnRef.current = false;
+        recordedPcmChunksRef.current = [];
         setIsSpeaking(false);
         setIsThinking(false);
         setSpeakingVolume(0);
@@ -326,81 +443,199 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         transcriptRef.current = '';
         lastResultTextRef.current = '';
         setLiveTranscript('');
-        try {
-          recognition.start();
-        } catch {
-          // ignore if already started
+
+        if (!isRecorderModeRef.current && recognitionRef.current) {
+          if (recognitionRestartTimeoutRef.current) {
+            clearTimeout(recognitionRestartTimeoutRef.current);
+          }
+          recognitionRestartTimeoutRef.current = setTimeout(() => {
+            if (!isOpenRef.current || !isFallbackRef.current || isRecorderModeRef.current) return;
+            try {
+              recognitionRef.current?.start();
+            } catch {
+              // ignore if already running
+            }
+          }, 120);
         }
       };
 
-      const speakText = (text: string) => {
+      const speakWithBrowserSynthesis = (text: string) => {
+        if (!window.speechSynthesis) {
+          speechWatchdogRef.current = setTimeout(() => {
+            resumeListening();
+          }, Math.min(8000, Math.max(2200, text.length * 55)));
+          return;
+        }
+
+        const startUtterance = () => {
+          if (!isOpenRef.current || !isFallbackRef.current) return;
+
+          const finishSpeech = () => {
+            clearInterval(speechTimer);
+            if (speechWatchdogRef.current) {
+              clearTimeout(speechWatchdogRef.current);
+              speechWatchdogRef.current = null;
+            }
+            activeUtteranceRef.current = null;
+            resumeListening();
+          };
+
+          let animTick = 0;
+          const speechTimer = setInterval(() => {
+            if (!isSpeakingRef.current) {
+              clearInterval(speechTimer);
+              return;
+            }
+            animTick++;
+            const vol = 28 + Math.sin(animTick * 0.45) * 24 + Math.random() * 18;
+            setSpeakingVolume(Math.round(vol));
+          }, 110);
+
+          const utterance = new SpeechSynthesisUtterance(text);
+          const voices = window.speechSynthesis.getVoices() || [];
+          const targetLang = speechLangRef.current;
+          const langPrefix = targetLang === 'bn-BD' ? 'bn' : 'en';
+          const matchedVoice =
+            voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+          if (matchedVoice) {
+            utterance.voice = matchedVoice;
+          }
+          utterance.lang = targetLang;
+          utterance.rate = 1.0;
+          utterance.pitch = 1.02;
+          utterance.volume = appVolumeRef.current / 100;
+          activeUtteranceRef.current = utterance;
+
+          utterance.onend = finishSpeech;
+          utterance.onerror = finishSpeech;
+
+          const maxEstimatedMs = Math.min(25000, Math.max(4500, text.length * 115));
+          speechWatchdogRef.current = setTimeout(() => {
+            if (isSpeakingRef.current) {
+              try {
+                window.speechSynthesis.cancel();
+              } catch {
+                // ignore
+              }
+              finishSpeech();
+            }
+          }, maxEstimatedMs);
+
+          window.speechSynthesis.speak(utterance);
+        };
+
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+          setTimeout(startUtterance, 65);
+        } else {
+          startUtterance();
+        }
+      };
+
+      const speakText = async (text: string) => {
         if (speechWatchdogRef.current) {
           clearTimeout(speechWatchdogRef.current);
           speechWatchdogRef.current = null;
         }
-
-        if (!window.speechSynthesis) {
-          isSpeakingRef.current = true;
-          setIsSpeaking(true);
-          setIsListening(false);
-          speechWatchdogRef.current = setTimeout(() => {
-            resumeListening();
-          }, Math.min(9000, Math.max(2500, text.length * 60)));
-          return;
+        if (ttsAbortRef.current) {
+          ttsAbortRef.current.abort();
         }
-
-        window.speechSynthesis.cancel();
 
         isSpeakingRef.current = true;
         setIsSpeaking(true);
         setIsListening(false);
-        setSpeakingVolume(55);
+        setSpeakingVolume(42);
 
-        let animTick = 0;
-        const speechTimer = setInterval(() => {
-          if (!isSpeakingRef.current) {
-            clearInterval(speechTimer);
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+
+        // Primary TTS: Gemini 3.8 Flash Lite TTS WAV (natural Bangla & English on every browser/WebView)
+        try {
+          const ttsRes = await fetch('/api/voice/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            signal: controller.signal,
+            body: JSON.stringify({
+              text,
+              voiceName: voiceNameRef.current,
+              language: speechLangRef.current,
+            }),
+          });
+
+          if (!ttsRes.ok) {
+            throw new Error(`TTS HTTP ${ttsRes.status}`);
+          }
+
+          const ttsData = (await ttsRes.json()) as { audioBase64?: string };
+          if (!ttsData.audioBase64 || !isOpenRef.current || !isFallbackRef.current) {
+            throw new Error('Missing audio payload');
+          }
+
+          const ctx = audioContextRef.current;
+          if (!ctx) throw new Error('AudioContext closed');
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
+
+          const wavBuffer = base64ToArrayBuffer(ttsData.audioBase64);
+          const decodedBuffer = await ctx.decodeAudioData(wavBuffer);
+
+          if (!isOpenRef.current || !isFallbackRef.current) return;
+
+          const source = ctx.createBufferSource();
+          source.buffer = decodedBuffer;
+          const gainNode = ensureOutputNodes(ctx);
+          source.connect(gainNode);
+          sourceNodeRef.current = source;
+
+          const sampleBuffer = new Uint8Array(128);
+          let finished = false;
+          const cleanupAndResume = () => {
+            if (finished) return;
+            finished = true;
+            if (speechWatchdogRef.current) {
+              clearTimeout(speechWatchdogRef.current);
+              speechWatchdogRef.current = null;
+            }
+            sourceNodeRef.current = null;
+            resumeListening();
+          };
+
+          const meterOutput = () => {
+            if (finished || !isSpeakingRef.current || !isOpenRef.current) return;
+            if (outputAnalyserRef.current) {
+              outputAnalyserRef.current.getByteTimeDomainData(sampleBuffer);
+              let sumSq = 0;
+              for (let i = 0; i < sampleBuffer.length; i++) {
+                const norm = (sampleBuffer[i] - 128) / 128;
+                sumSq += norm * norm;
+              }
+              const rms = Math.sqrt(sumSq / sampleBuffer.length);
+              const outVol = Math.min(100, rms * 380);
+              setSpeakingVolume(Math.max(18, Math.round(outVol)));
+            }
+            requestAnimationFrame(meterOutput);
+          };
+
+          source.onended = cleanupAndResume;
+          speechWatchdogRef.current = setTimeout(
+            cleanupAndResume,
+            Math.ceil(decodedBuffer.duration * 1000) + 1200,
+          );
+
+          source.start(0);
+          requestAnimationFrame(meterOutput);
+          return;
+        } catch (err) {
+          if (controller.signal.aborted || !isOpenRef.current || !isFallbackRef.current) {
             return;
           }
-          animTick++;
-          const vol = 30 + Math.sin(animTick * 0.45) * 25 + Math.random() * 20;
-          setSpeakingVolume(Math.round(vol));
-        }, 110);
+          console.warn('Server TTS fallback to browser speechSynthesis:', err);
+        }
 
-        const finishSpeech = () => {
-          clearInterval(speechTimer);
-          if (speechWatchdogRef.current) {
-            clearTimeout(speechWatchdogRef.current);
-            speechWatchdogRef.current = null;
-          }
-          activeUtteranceRef.current = null;
-          resumeListening();
-        };
-
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1.02;
-        utterance.pitch = 1.04;
-        utterance.volume = appVolumeRef.current / 100;
-        utterance.lang = speechLangRef.current || 'bn-BD';
-        activeUtteranceRef.current = utterance;
-
-        utterance.onend = finishSpeech;
-        utterance.onerror = finishSpeech;
-
-        // Safety fallback for mobile/WebView browsers where speechSynthesis.onend sometimes stalls
-        const maxEstimatedMs = Math.min(25000, Math.max(4500, text.length * 110));
-        speechWatchdogRef.current = setTimeout(() => {
-          if (isSpeakingRef.current) {
-            try {
-              window.speechSynthesis.cancel();
-            } catch {
-              // ignore
-            }
-            finishSpeech();
-          }
-        }, maxEstimatedMs);
-
-        window.speechSynthesis.speak(utterance);
+        speakWithBrowserSynthesis(text);
       };
 
       const askNexto = async (userTranscript: string) => {
@@ -411,21 +646,27 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           clearTimeout(silenceTimeoutRef.current);
           silenceTimeoutRef.current = null;
         }
+        if (recognitionRestartTimeoutRef.current) {
+          clearTimeout(recognitionRestartTimeoutRef.current);
+          recognitionRestartTimeoutRef.current = null;
+        }
 
         manualTurnActiveRef.current = false;
         setManualTurnActive(false);
 
-        try {
-          recognition.stop();
-        } catch {
-          // ignore
+        if (!isRecorderModeRef.current && recognitionRef.current) {
+          try {
+            recognitionRef.current.stop();
+          } catch {
+            // ignore
+          }
         }
 
         isThinkingRef.current = true;
         setIsListening(false);
         setIsThinking(true);
         setIsSpeaking(false);
-        setSpeakingVolume(18);
+        setSpeakingVolume(16);
         setNextoReply('');
         setError(null);
 
@@ -440,7 +681,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ message: text, history: historySnapshot }),
+            body: JSON.stringify({
+              message: text,
+              history: historySnapshot,
+              voiceMode: true,
+              language: speechLangRef.current,
+            }),
           });
 
           if (!res.ok || !res.body) {
@@ -490,7 +736,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               { role: 'user', content: text },
               { role: 'model', content: cleanReply },
             ];
-            speakText(cleanReply);
+            await speakText(cleanReply);
           } else {
             resumeListening();
           }
@@ -502,6 +748,181 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       };
 
       askNextoRef.current = askNexto;
+
+      // Universal Audio-Capture WAV VAD mode (used when Web Speech API is missing or blocked in WebView)
+      const activateRecorderVadMode = async () => {
+        if (!isOpenRef.current || !isFallbackRef.current || isRecorderModeRef.current) return;
+        isRecorderModeRef.current = true;
+
+        if (recognitionRef.current) {
+          const oldRec = recognitionRef.current;
+          recognitionRef.current = null;
+          try {
+            oldRec.onresult = null;
+            oldRec.onerror = null;
+            oldRec.onend = null;
+            oldRec.abort();
+          } catch {
+            // ignore
+          }
+        }
+
+        let stream = mediaStreamRef.current;
+        const hasLiveTrack = stream?.getAudioTracks().some((t) => t.readyState === 'live');
+        if (!hasLiveTrack) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+            });
+            mediaStreamRef.current = stream;
+          } catch (err) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'Microphone permission is required for voice chat.',
+            );
+            return;
+          }
+        }
+
+        const ctx = audioContextRef.current;
+        if (!ctx || !stream) return;
+
+        const submitRecordedAudio = async () => {
+          if (isSpeakingRef.current || isThinkingRef.current) return;
+          const chunks = recordedPcmChunksRef.current;
+          recordedPcmChunksRef.current = [];
+          hasSpokenInTurnRef.current = false;
+
+          if (chunks.length < 3) {
+            setError('No speech detected yet — speak and tap again, or talk naturally.');
+            return;
+          }
+
+          isThinkingRef.current = true;
+          setIsListening(false);
+          setIsThinking(true);
+          setError(null);
+
+          try {
+            const wavBase64 = encodePcm16WavBase64(chunks, 16000);
+            const trRes = await fetch('/api/voice/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify({
+                audioBase64: wavBase64,
+                mimeType: 'audio/wav',
+                language: speechLangRef.current,
+              }),
+            });
+            const trData = (await trRes.json().catch(() => ({}))) as {
+              text?: string;
+              error?: string;
+            };
+            if (!trRes.ok) {
+              throw new Error(trData.error || 'Could not transcribe audio.');
+            }
+            const spokenText = (trData.text || '').trim();
+            if (!spokenText) {
+              resumeListening();
+              return;
+            }
+            transcriptRef.current = spokenText;
+            setLiveTranscript(spokenText);
+            isThinkingRef.current = false;
+            await askNexto(spokenText);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to process voice input.');
+            resumeListening();
+          }
+        };
+
+        submitRecorderTurnRef.current = submitRecordedAudio;
+
+        const recSource = ctx.createMediaStreamSource(stream);
+        const recProcessor = ctx.createScriptProcessor(4096, 1, 1);
+        recorderSourceRef.current = recSource;
+        recorderProcessorRef.current = recProcessor;
+
+        recProcessor.onaudioprocess = (e) => {
+          if (!isOpenRef.current || !isFallbackRef.current || !isRecorderModeRef.current) return;
+          if (isSpeakingRef.current || isThinkingRef.current) return;
+
+          const inputData = e.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inputData.length; i++) {
+            sum += inputData[i] * inputData[i];
+          }
+          const rms = Math.sqrt(sum / inputData.length);
+          const vol = Math.min(100, Math.round(rms * 500));
+          setListeningVolume(vol);
+          onVolumeChange?.(vol);
+
+          const now = Date.now();
+          if (rms >= SPEECH_RMS_THRESHOLD) {
+            hasSpokenInTurnRef.current = true;
+            lastSpeechAtRef.current = now;
+          }
+
+          if (hasSpokenInTurnRef.current || manualTurnActiveRef.current) {
+            const downsampled = downsampleFloat32(inputData, ctx.sampleRate, 16000);
+            recordedPcmChunksRef.current.push(float32ToInt16(downsampled));
+            // Keep max ~45 seconds in memory
+            if (recordedPcmChunksRef.current.length > 260) {
+              recordedPcmChunksRef.current.shift();
+            }
+          }
+
+          if (
+            !manualTurnActiveRef.current &&
+            hasSpokenInTurnRef.current &&
+            now - lastSpeechAtRef.current >= AUTO_SILENCE_MS
+          ) {
+            void submitRecordedAudio();
+          }
+        };
+
+        recSource.connect(recProcessor);
+        recProcessor.connect(ctx.destination);
+      };
+
+      const SpeechRecognitionClass =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+      if (!SpeechRecognitionClass) {
+        void activateRecorderVadMode();
+        return;
+      }
+
+      // Release initial getUserMedia tracks before starting Web Speech API so Android Chrome/WebView
+      // does not throw `audio-capture` hardware mic contention.
+      initialStream.getTracks().forEach((track) => track.stop());
+      if (mediaStreamRef.current === initialStream) {
+        mediaStreamRef.current = null;
+      }
+
+      const recognition = new SpeechRecognitionClass();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = speechLangRef.current;
+      recognitionRef.current = recognition;
+
+      recognition.onspeechstart = () => {
+        if (!isSpeakingRef.current && !isThinkingRef.current) {
+          setListeningVolume(55);
+          onVolumeChange?.(55);
+        }
+      };
+
+      recognition.onspeechend = () => {
+        setListeningVolume(0);
+        onVolumeChange?.(0);
+      };
 
       recognition.onresult = (event: any) => {
         if (isSpeakingRef.current || isThinkingRef.current) return;
@@ -530,6 +951,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         lastResultTextRef.current = combined;
         transcriptRef.current = combined;
         setLiveTranscript(combined);
+        setListeningVolume(62);
+        onVolumeChange?.(62);
 
         // In manual continuous turn mode, wait for the user's 2nd button click
         if (manualTurnActiveRef.current) {
@@ -540,7 +963,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           return;
         }
 
-        // Only reset silence timer when transcript changes or finalized
         if (textChanged || hasNewFinal) {
           if (silenceTimeoutRef.current) {
             clearTimeout(silenceTimeoutRef.current);
@@ -552,30 +974,43 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               !isSpeakingRef.current &&
               !isThinkingRef.current
             ) {
-              askNexto(transcriptRef.current);
+              void askNexto(transcriptRef.current);
             }
-          }, hasNewFinal ? 850 : FALLBACK_SILENCE_MS);
+          }, hasNewFinal ? 800 : FALLBACK_SILENCE_MS);
         }
       };
 
       recognition.onerror = (e: any) => {
-        console.warn('Speech recognition warning:', e?.error);
-        if (e?.error === 'not-allowed') {
+        const errCode = String(e?.error || '');
+        if (errCode === 'no-speech' || errCode === 'aborted') return;
+
+        console.warn('Speech recognition error:', errCode);
+
+        if (
+          errCode === 'service-not-allowed' ||
+          errCode === 'network' ||
+          errCode === 'audio-capture' ||
+          errCode === 'language-not-supported'
+        ) {
+          // Automatically fall back to direct microphone WAV recording + Gemini Transcribe
+          void activateRecorderVadMode();
+          return;
+        }
+
+        if (errCode === 'not-allowed') {
           setError('Microphone access was denied. Please allow microphone permission in your browser.');
         }
       };
 
       recognition.onend = () => {
-        if (!isOpenRef.current || !isFallbackRef.current) return;
+        if (!isOpenRef.current || !isFallbackRef.current || isRecorderModeRef.current) return;
         if (isSpeakingRef.current || isThinkingRef.current) return;
 
-        // Preserve accumulated text when restarting speech engine across pauses
         if (transcriptRef.current.trim()) {
           committedTranscriptRef.current = transcriptRef.current.trim();
         }
         lastResultTextRef.current = committedTranscriptRef.current;
 
-        // If user was NOT in manual mode and stopped speaking cleanly before timer fired, answer shortly
         if (!manualTurnActiveRef.current && transcriptRef.current.trim() && !silenceTimeoutRef.current) {
           silenceTimeoutRef.current = setTimeout(() => {
             if (
@@ -584,28 +1019,47 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               !isSpeakingRef.current &&
               !isThinkingRef.current
             ) {
-              askNexto(transcriptRef.current);
+              void askNexto(transcriptRef.current);
             }
-          }, 500);
+          }, 450);
         }
 
-        try {
-          recognition.start();
-        } catch {
-          // ignore restart collision
+        if (recognitionRestartTimeoutRef.current) {
+          clearTimeout(recognitionRestartTimeoutRef.current);
         }
+        recognitionRestartTimeoutRef.current = setTimeout(() => {
+          if (
+            !isOpenRef.current ||
+            !isFallbackRef.current ||
+            isRecorderModeRef.current ||
+            isSpeakingRef.current ||
+            isThinkingRef.current
+          ) {
+            return;
+          }
+          try {
+            recognition.lang = speechLangRef.current;
+            recognition.start();
+          } catch {
+            // ignore restart collision
+          }
+        }, 150);
       };
 
       try {
         recognition.start();
       } catch (err) {
-        console.warn('Recognition start error:', err);
+        console.warn('Recognition start error, switching to audio recorder mode:', err);
+        void activateRecorderVadMode();
       }
     },
-    [onVolumeChange],
+    [ensureOutputNodes, onVolumeChange],
   );
 
   const startSession = useCallback(async () => {
+    const myGen = sessionGenerationRef.current + 1;
+    sessionGenerationRef.current = myGen;
+
     try {
       setIsConnecting(true);
       setError(null);
@@ -621,6 +1075,10 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       } catch {
         audioContext = new AudioContextClass({ sampleRate: 44100 });
       }
+      if (sessionGenerationRef.current !== myGen) {
+        audioContext.close().catch(() => {});
+        return;
+      }
       audioContextRef.current = audioContext;
       nextStartTimeRef.current = audioContext.currentTime;
 
@@ -633,7 +1091,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       }
 
       if (!navigator?.mediaDevices?.getUserMedia) {
-        throw new Error('Microphone access is not supported in this browser or requires an HTTPS connection.');
+        throw new Error(
+          'Microphone access is not supported in this browser or requires an HTTPS connection.',
+        );
       }
 
       let stream: MediaStream;
@@ -660,6 +1120,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           throw new Error(err?.message || 'Could not access your microphone.');
         }
       }
+
+      if (sessionGenerationRef.current !== myGen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
 
       const isVercel =
@@ -668,7 +1133,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           window.location.hostname.includes('vercel'));
 
       if (isVercel) {
-        startWebSpeechFallback(audioContext, stream);
+        startVoiceFallback(audioContext, stream);
         return;
       }
 
@@ -679,7 +1144,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       const sampleBuffer = new Uint8Array(128);
       const monitorOutput = () => {
         const ctx = audioContextRef.current;
-        if (!ctx || isFallbackRef.current) return;
+        if (!ctx || isFallbackRef.current || sessionGenerationRef.current !== myGen) return;
 
         const hasScheduledAudio = nextStartTimeRef.current > ctx.currentTime + 0.04;
         let outVol = 0;
@@ -696,37 +1161,40 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
         isSpeakingRef.current = hasScheduledAudio;
         setIsSpeaking(hasScheduledAudio);
-        setSpeakingVolume(hasScheduledAudio ? Math.max(18, outVol) : 0);
+        setSpeakingVolume(hasScheduledAudio ? Math.max(18, Math.round(outVol)) : 0);
 
         monitorRafRef.current = requestAnimationFrame(monitorOutput);
       };
       monitorRafRef.current = requestAnimationFrame(monitorOutput);
 
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(voiceName)}`;
+      const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(
+        voiceNameRef.current,
+      )}&lang=${encodeURIComponent(speechLangRef.current)}`;
+
       let ws: WebSocket;
       try {
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
       } catch {
-        startWebSpeechFallback(audioContext, stream);
+        startVoiceFallback(audioContext, stream);
         return;
       }
 
       let streamingStarted = false;
 
       const fallbackTimer = setTimeout(() => {
-        if (!streamingStarted && wsRef.current) {
+        if (!streamingStarted && wsRef.current === ws && sessionGenerationRef.current === myGen) {
           console.log('WebSocket connection timed out, activating fallback mode.');
+          wsRef.current = null;
           try {
-            wsRef.current.close();
+            ws.close();
           } catch {
             // ignore
           }
-          wsRef.current = null;
-          startWebSpeechFallback(audioContext, stream);
+          startVoiceFallback(audioContext, stream);
         }
-      }, 1500);
+      }, 2200);
 
       const startAudioStreaming = () => {
         clearTimeout(fallbackTimer);
@@ -747,11 +1215,10 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             sum += inputData[i] * inputData[i];
           }
           const rms = Math.sqrt(sum / inputData.length);
-          const calculatedVolume = Math.min(100, rms * 500);
+          const calculatedVolume = Math.min(100, Math.round(rms * 500));
           setListeningVolume(calculatedVolume);
           onVolumeChange?.(calculatedVolume);
 
-          // Avoid sending ambient speaker echo while Nexto is speaking unless user loudly interrupts
           if (isSpeakingRef.current && rms < BARGE_IN_RMS_THRESHOLD) {
             return;
           }
@@ -772,7 +1239,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             !isSpeakingRef.current &&
             now - lastSpeechAtRef.current >= AUTO_SILENCE_MS
           ) {
-            // Auto-call VAD end-of-turn signal so Gemini replies immediately after user stops talking
             wsSilenceSentRef.current = true;
             hasSpokenInTurnRef.current = false;
             isThinkingRef.current = true;
@@ -785,33 +1251,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             return;
           }
 
-          // Skip sending pure silent room noise after turn end so Gemini doesn't keep waiting
           if (!hasSpokenInTurnRef.current && !manualTurnActiveRef.current && rms < SPEECH_RMS_THRESHOLD) {
             return;
           }
 
-          const targetSampleRate = 16000;
-          const sourceSampleRate = audioContext.sampleRate;
-
-          let finalData = inputData;
-          if (sourceSampleRate !== targetSampleRate) {
-            const ratio = sourceSampleRate / targetSampleRate;
-            const newLength = Math.round(inputData.length / ratio);
-            const result = new Float32Array(newLength);
-
-            for (let i = 0; i < newLength; i++) {
-              const originalIndex = i * ratio;
-              const index1 = Math.floor(originalIndex);
-              const index2 = Math.ceil(originalIndex);
-              const fraction = originalIndex - index1;
-
-              const val1 = inputData[index1] || 0;
-              const val2 = inputData[index2] || 0;
-              result[i] = val1 + (val2 - val1) * fraction;
-            }
-            finalData = result;
-          }
-
+          const finalData = downsampleFloat32(inputData, audioContext.sampleRate, 16000);
           const int16Data = float32ToInt16(finalData);
           const base64Audio = arrayBufferToBase64(int16Data.buffer);
 
@@ -870,10 +1314,21 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             wsSilenceSentRef.current = false;
             setLiveTranscript('');
           } else if (msg.type === 'error') {
-            setError(msg.message || 'Connection error occurred.');
-            setIsConnecting(false);
-            isThinkingRef.current = false;
-            setIsThinking(false);
+            clearTimeout(fallbackTimer);
+            if (!streamingStarted) {
+              wsRef.current = null;
+              try {
+                ws.close();
+              } catch {
+                // ignore
+              }
+              startVoiceFallback(audioContext, stream);
+            } else {
+              setError(msg.message || 'Voice connection error occurred.');
+              setIsConnecting(false);
+              isThinkingRef.current = false;
+              setIsThinking(false);
+            }
           }
         } catch (err) {
           console.error('Failed to parse live message:', err);
@@ -882,9 +1337,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
       ws.onerror = () => {
         clearTimeout(fallbackTimer);
-        if (!streamingStarted) {
-          console.log('WebSocket errored before ready, activating fallback mode.');
-          startWebSpeechFallback(audioContext, stream);
+        if (!streamingStarted && sessionGenerationRef.current === myGen) {
+          wsRef.current = null;
+          startVoiceFallback(audioContext, stream);
         } else {
           setError('Voice connection error occurred.');
           setIsConnecting(false);
@@ -893,9 +1348,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
       ws.onclose = () => {
         clearTimeout(fallbackTimer);
-        if (!streamingStarted) {
-          console.log('WebSocket closed before ready, activating fallback mode.');
-          startWebSpeechFallback(audioContext, stream);
+        if (!streamingStarted && sessionGenerationRef.current === myGen) {
+          wsRef.current = null;
+          startVoiceFallback(audioContext, stream);
         } else {
           setIsListening(false);
           setIsSpeaking(false);
@@ -908,11 +1363,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       setIsConnecting(false);
       stopSession();
     }
-  }, [playAudioChunk, voiceName, onVolumeChange, stopSession, startWebSpeechFallback]);
+  }, [playAudioChunk, onVolumeChange, stopSession, startVoiceFallback]);
 
   useEffect(() => {
     if (isOpen) {
-      startSession();
+      void startSession();
     } else {
       stopSession();
     }
@@ -923,6 +1378,22 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   if (!isOpen) return null;
 
+  const handleSelectLanguage = (nextLang: VoiceLang) => {
+    setIsLangMenuOpen(false);
+    if (nextLang === speechLang) return;
+    speechLangRef.current = nextLang;
+    setSpeechLang(nextLang);
+    setLiveTranscript('');
+    setNextoReply('');
+    setError(null);
+
+    // If connected over Live WebSocket, reconnect cleanly with the new language instruction
+    if (!isFallbackRef.current && wsRef.current) {
+      stopSession();
+      void startSession();
+    }
+  };
+
   const submitCurrentSpeech = () => {
     if (silenceTimeoutRef.current) {
       clearTimeout(silenceTimeoutRef.current);
@@ -930,16 +1401,19 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }
 
     if (isFallbackRef.current) {
+      if (isRecorderModeRef.current && submitRecorderTurnRef.current) {
+        void submitRecorderTurnRef.current();
+        return;
+      }
       const text = transcriptRef.current.trim() || liveTranscript.trim();
       if (text && askNextoRef.current && !isSpeakingRef.current && !isThinkingRef.current) {
-        askNextoRef.current(text);
+        void askNextoRef.current(text);
       } else {
-        setError('কিছু শোনা যায়নি — কথা বলে আবার চাপুন বা স্বাভাবিকভাবে কথা বলুন।');
+        setError('No speech detected yet — speak and tap again, or talk naturally.');
       }
       return;
     }
 
-    // Live WebSocket mode: flush audio stream immediately so Gemini answers now
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsSilenceSentRef.current = true;
       hasSpokenInTurnRef.current = false;
@@ -950,14 +1424,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }
   };
 
-  // Optional 2-click continuous turn toggle:
-  // 1st click: start uninterrupted continuous speaking (no cutoff on pauses)
-  // 2nd click: finish speaking & send immediately to Nexto
+  // Optional 2-click continuous turn toggle
   const handleManualTurnToggle = () => {
     if (isConnecting || isSpeaking || isThinking) return;
 
     if (!manualTurnActive) {
-      // 1st click: enter uninterrupted speaking mode
       if (silenceTimeoutRef.current) {
         clearTimeout(silenceTimeoutRef.current);
         silenceTimeoutRef.current = null;
@@ -968,7 +1439,6 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       manualTurnActiveRef.current = true;
       setManualTurnActive(true);
     } else {
-      // 2nd click: user finished speaking -> submit now
       manualTurnActiveRef.current = false;
       setManualTurnActive(false);
       submitCurrentSpeech();
@@ -1027,7 +1497,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         </button>
 
         {/* 3D Robot Stage */}
-        <div className="relative h-68 sm:h-76 w-full bg-gradient-to-b from-sky-50 via-blue-50/70 to-white border-b border-slate-100 flex items-center justify-center">
+        <div className="relative h-64 sm:h-72 w-full bg-gradient-to-b from-sky-50 via-blue-50/70 to-white border-b border-slate-100 flex items-center justify-center">
           <div className="absolute top-4 left-4 z-10 px-3 py-1 rounded-full bg-white/95 border border-slate-200 shadow-sm text-xs font-semibold text-slate-700">
             {isConnecting
               ? 'Connecting'
@@ -1059,44 +1529,103 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         </div>
 
         {/* Status & Controls */}
-        <div className="p-5 space-y-3.5 max-h-[54vh] overflow-y-auto">
+        <div className="p-5 space-y-3.5 max-h-[56vh] overflow-y-auto">
           <div className="text-center space-y-1">
             <h3 className="text-lg font-bold text-slate-900">{statusTitle}</h3>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">{statusSubtitle}</p>
           </div>
 
-          {/* Language Selector */}
-          <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
-            <span className="flex items-center gap-1 font-medium">
-              <Globe size={13} className="text-slate-400" /> Language / ভাষা:
-            </span>
-            <div className="flex items-center gap-1">
+          {/* Clean Compact Single-Button Controls: Language + Emotes */}
+          <div className="flex items-center justify-center gap-2 relative">
+            {/* Single Language Selector Button */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setSpeechLang('bn-BD')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                  speechLang === 'bn-BD'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
+                onClick={() => {
+                  setIsLangMenuOpen((v) => !v);
+                  setIsEmoteMenuOpen(false);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
               >
-                🇧🇩 বাংলা
+                <Globe size={14} className="text-blue-600" />
+                <span>{speechLang === 'bn-BD' ? 'Bangla' : 'English'}</span>
+                <ChevronDown size={13} className="text-slate-400" />
               </button>
-              <button
-                type="button"
-                onClick={() => setSpeechLang('en-US')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                  speechLang === 'en-US'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                🇺🇸 English
-              </button>
+
+              {isLangMenuOpen && (
+                <div className="absolute left-0 top-full mt-1.5 w-40 bg-white border border-slate-200 rounded-xl shadow-lg p-1 z-30">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLanguage('en-US')}
+                    className={`w-full px-3 py-2 rounded-lg text-left text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
+                      speechLang === 'en-US'
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>English</span>
+                    {speechLang === 'en-US' && <Check size={13} className="text-blue-600" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLanguage('bn-BD')}
+                    className={`w-full px-3 py-2 rounded-lg text-left text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
+                      speechLang === 'bn-BD'
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>Bangla</span>
+                    {speechLang === 'bn-BD' && <Check size={13} className="text-blue-600" />}
+                  </button>
+                </div>
+              )}
             </div>
+
+            {/* Single Emotes Selector Button */}
+            {emotes.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEmoteMenuOpen((v) => !v);
+                    setIsLangMenuOpen(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Smile size={14} className="text-blue-600" />
+                  <span>{activeEmote ? `${activeEmote.icon} ${activeEmote.name}` : 'Emotes'}</span>
+                  <ChevronDown size={13} className="text-slate-400" />
+                </button>
+
+                {isEmoteMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30 max-h-48 overflow-y-auto space-y-1">
+                    {emotes.map((emote) => (
+                      <button
+                        key={emote.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveEmote(emote);
+                          setEmoteTriggerId((n) => n + 1);
+                          setIsEmoteMenuOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                          activeEmote?.id === emote.id
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span>{emote.icon}</span>
+                        <span className="truncate">{emote.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Optional 2-Click Continuous Talk / Done Speaking Toggle */}
+          {/* Optional 2-Click Continuous Talk / Finish Speaking Button */}
           {!isConnecting && (
             <button
               type="button"
@@ -1111,12 +1640,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               {manualTurnActive ? (
                 <>
                   <Check size={16} className="shrink-0" />
-                  <span>বলা শেষ — এখনই উত্তর দিন (Tap to Finish)</span>
+                  <span>Finish Speaking (Tap to Send)</span>
                 </>
               ) : (
                 <>
                   <Mic size={16} className="shrink-0" />
-                  <span>কথা বলুন (অপশনাল) • Tap to Talk</span>
+                  <span>Tap to Talk (Optional)</span>
                 </>
               )}
             </button>
@@ -1166,39 +1695,15 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => startSession()}
+                onClick={() => {
+                  stopSession();
+                  void startSession();
+                }}
                 className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
               >
                 <RefreshCw size={14} />
                 <span>Allow Microphone & Try Again</span>
               </button>
-            </div>
-          )}
-
-          {emotes.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-center gap-1">
-                <NextoLogo className="w-4 h-4" brightness={brightness} /> Quick Emotes
-              </div>
-              <div className="flex flex-wrap justify-center gap-1.5 max-h-20 overflow-y-auto py-0.5">
-                {emotes.map((emote) => (
-                  <button
-                    key={emote.id}
-                    onClick={() => {
-                      setActiveEmote(emote);
-                      setEmoteTriggerId((n) => n + 1);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 border transition-all cursor-pointer ${
-                      activeEmote?.id === emote.id
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-slate-50 hover:bg-blue-50 text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <span>{emote.icon}</span>
-                    <span>{emote.name}</span>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 

@@ -721,8 +721,13 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {panelError && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs">
-              {panelError}
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-1.5">
+              <p>{panelError}</p>
+              {config?.callbackUrl && panelError.toLowerCase().includes('oauth') && (
+                <p className="text-[11px] text-rose-300/90 font-mono break-all">
+                  Callback URL: {config.callbackUrl}
+                </p>
+              )}
             </div>
           )}
 

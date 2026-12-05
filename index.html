@@ -38,6 +38,27 @@
 </head>
   <body class="bg-[#F9FAFB]">
     <div id="root"></div>
+    <script>
+      (function () {
+        if (window.__nextoEarlySsoBufferInstalled) return;
+        window.__nextoEarlySsoBufferInstalled = true;
+        window.__nextoEarlySsoMessages = [];
+        window.__nextoEarlySsoHandler = function (event) {
+          try {
+            if (!event || !event.data) return;
+            window.__nextoEarlySsoMessages.push({
+              data: event.data,
+              origin: event.origin || '',
+              source: event.source || null
+            });
+            if (window.__nextoEarlySsoMessages.length > 20) {
+              window.__nextoEarlySsoMessages.shift();
+            }
+          } catch (e) {}
+        };
+        window.addEventListener('message', window.__nextoEarlySsoHandler);
+      })();
+    </script>
     <script type="module" src="/index.tsx"></script>
   </body>
 </html>

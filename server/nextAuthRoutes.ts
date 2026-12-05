@@ -18,9 +18,36 @@ function getNextSsoUrl(): string {
   return raw.trim().replace(/\/$/, '');
 }
 
+function getNextSsoOrigin(): string {
+  try {
+    return new URL(getNextSsoUrl()).origin;
+  } catch {
+    return DEFAULT_NEXT_SSO_URL;
+  }
+}
+
 function getNextSsoSecret(): string {
   const secret = process.env.NEXT_SSO_SECRET || process.env.SSO_SECRET || '';
   return secret.trim();
+}
+
+function isSameRequestOrigin(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  let originHost = '';
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const rawForwarded =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+  const reqHost = (req.get('host') || '').toLowerCase();
+  const candidates = [rawForwarded, reqHost].filter(Boolean);
+  if (candidates.length === 0) return true;
+  return candidates.includes(originHost);
 }
 
 function getInternalSigningKey(): Buffer {
@@ -431,6 +458,15 @@ export function registerNextAuthRoutes(app: Express) {
       return;
     }
 
+    const secret = getNextSsoSecret();
+    if (!secret) {
+      const msg = 'Server is missing NEXT_SSO_SECRET configuration.';
+      res.status(500).send(
+        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
+      );
+      return;
+    }
+
     const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
 
@@ -445,15 +481,6 @@ export function registerNextAuthRoutes(app: Express) {
     if (!token) {
       const msg = 'Missing authentication token from Next.';
       res.status(400).send(
-        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
-      );
-      return;
-    }
-
-    const secret = getNextSsoSecret();
-    if (!secret) {
-      const msg = 'Server is missing NEXT_SSO_SECRET configuration.';
-      res.status(500).send(
         renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
       );
       return;
@@ -484,22 +511,9 @@ export function registerNextAuthRoutes(app: Express) {
 
   // 3b. Direct token verification endpoint for embedded iframe parent-to-child SSO
   app.post('/api/auth/next/session', (req: Request, res: Response) => {
-    const origin = req.headers.origin;
-    const host = (typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host']
-      : req.get('host')) || '';
-
-    if (origin && host) {
-      try {
-        const originHost = new URL(origin).host.toLowerCase();
-        if (originHost !== host.toLowerCase()) {
-          res.status(403).json({ error: 'Invalid request origin.' });
-          return;
-        }
-      } catch {
-        res.status(403).json({ error: 'Invalid request origin.' });
-        return;
-      }
+    if (!isSameRequestOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
     }
 
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
@@ -524,7 +538,7 @@ export function registerNextAuthRoutes(app: Express) {
         isHttps,
       });
 
-      res.json({ user });
+      res.json({ user, sessionToken, ssoOrigin: getNextSsoOrigin() });
     } catch (err) {
       res.status(401).json({
         error: err instanceof Error ? err.message : 'Authentication token verification failed.',
@@ -533,39 +547,31 @@ export function registerNextAuthRoutes(app: Express) {
   });
 
   app.get('/api/auth/me', (req: Request, res: Response) => {
+    const ssoOrigin = getNextSsoOrigin();
     const cookies = parseCookies(req);
-    const sessionCookie = cookies['nexto_sso_session'];
+    const cookieToken = cookies['nexto_sso_session'];
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const sessionCookie = cookieToken || bearerToken;
+
     if (!sessionCookie) {
-      res.status(401).json({ user: null, error: 'Not authenticated' });
+      res.status(401).json({ user: null, ssoOrigin, error: 'Not authenticated' });
       return;
     }
 
     const user = decryptSession(sessionCookie);
     if (!user) {
-      res.status(401).json({ user: null, error: 'Session expired or invalid' });
+      res.status(401).json({ user: null, ssoOrigin, error: 'Session expired or invalid' });
       return;
     }
 
-    res.json({ user });
+    res.json({ user, ssoOrigin });
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
-    const origin = req.headers.origin;
-    const host = (typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host']
-      : req.get('host')) || '';
-
-    if (origin && host) {
-      try {
-        const originHost = new URL(origin).host.toLowerCase();
-        if (originHost !== host.toLowerCase()) {
-          res.status(403).json({ error: 'Invalid request origin.' });
-          return;
-        }
-      } catch {
-        res.status(403).json({ error: 'Invalid request origin.' });
-        return;
-      }
+    if (!isSameRequestOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
     }
 
     const isHttps = isHttpsRequest(req);

@@ -57,6 +57,11 @@ function isAllowedOrigin(origin: string): boolean {
 }
 
 function resolveCallbackUrl(req: Request): string {
+  const configuredCallback =
+    process.env.GITHUB_CALLBACK_URL?.trim() || process.env.GITHUB_REDIRECT_URI?.trim();
+  if (configuredCallback) {
+    return configuredCallback.replace(/\/$/, '');
+  }
   const explicitOrigin = typeof req.query.origin === 'string' ? req.query.origin : '';
   if (explicitOrigin && isAllowedOrigin(explicitOrigin)) {
     return `${explicitOrigin.replace(/\/$/, '')}/api/github/callback`;
@@ -64,12 +69,26 @@ function resolveCallbackUrl(req: Request): string {
   if (process.env.APP_URL) {
     return `${process.env.APP_URL.replace(/\/$/, '')}/api/github/callback`;
   }
+  const rawForwardedHost = req.headers['x-forwarded-host'];
+  const host =
+    (typeof rawForwardedHost === 'string'
+      ? rawForwardedHost.split(',')[0].trim()
+      : req.get('host')) || '';
+  if (host) {
+    const protoHeader = req.headers['x-forwarded-proto'];
+    const proto =
+      typeof protoHeader === 'string'
+        ? protoHeader.split(',')[0].trim()
+        : req.protocol || 'https';
+    const candidate = `${proto}://${host}`;
+    if (isAllowedOrigin(candidate)) {
+      return `${candidate}/api/github/callback`;
+    }
+  }
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}/api/github/callback`;
   }
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
-  return `${proto}://${host}/api/github/callback`;
+  return `http://localhost:3000/api/github/callback`;
 }
 
 function extractGitHubToken(req: Request): string | null {

@@ -22,7 +22,31 @@ const ACCEPTED_PARENT_TOKEN_TYPES = new Set([
   'NEXT_AUTH_TOKEN',
   'NEXTO_SSO_TOKEN',
   'NEXT_SSO_SUCCESS',
+  'SSO_TOKEN',
+  'AUTH_TOKEN',
 ]);
+
+const PARENT_PING_TYPES = new Set([
+  'NEXTO_AUTH_PING',
+  'NEXT_AUTH_PING',
+  'NEXTO_CHECK_AUTH',
+  'CHECK_AUTH',
+  'NEXTO_PING',
+  'PING',
+]);
+
+interface EarlySsoMessage {
+  data: unknown;
+  origin: string;
+  source: MessageEventSource | null;
+}
+
+declare global {
+  interface Window {
+    __nextoEarlySsoMessages?: EarlySsoMessage[];
+    __nextoEarlySsoHandler?: (event: MessageEvent) => void;
+  }
+}
 
 function isInsideIframe(): boolean {
   try {
@@ -32,11 +56,18 @@ function isInsideIframe(): boolean {
   }
 }
 
-function isAllowedParentOrigin(origin: string): boolean {
+function isAllowedParentOrigin(origin: string, extraOrigin?: string | null): boolean {
   try {
     const u = new URL(origin);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     if (origin === window.location.origin) return true;
+    if (extraOrigin) {
+      try {
+        if (u.origin === new URL(extraOrigin).origin) return true;
+      } catch {
+        // ignore invalid extraOrigin
+      }
+    }
     const host = u.hostname.toLowerCase();
     return (
       host === 'next-nexto.vercel.app' ||
@@ -50,16 +81,70 @@ function isAllowedParentOrigin(origin: string): boolean {
   }
 }
 
-function getParentTargetOrigin(): string {
+function getParentTargetOrigin(
+  observedParentOrigin?: string | null,
+  extraOrigin?: string | null,
+): string {
+  if (
+    observedParentOrigin &&
+    observedParentOrigin !== window.location.origin &&
+    isAllowedParentOrigin(observedParentOrigin, extraOrigin)
+  ) {
+    return observedParentOrigin;
+  }
   try {
     if (document.referrer) {
       const refOrigin = new URL(document.referrer).origin;
-      if (isAllowedParentOrigin(refOrigin)) return refOrigin;
+      if (refOrigin !== window.location.origin && isAllowedParentOrigin(refOrigin, extraOrigin)) {
+        return refOrigin;
+      }
     }
   } catch {
     // ignore referrer errors
   }
   return '*';
+}
+
+function parseParentSsoPayload(rawData: unknown): { type: string; token: string } {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof rawData === 'string') {
+    const trimmed = rawData.trim();
+    if (trimmed.split('.').length === 3 && !trimmed.startsWith('{')) {
+      return { type: 'NEXT_SSO_TOKEN', token: trimmed };
+    }
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          obj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        return { type: '', token: '' };
+      }
+    }
+  } else if (rawData && typeof rawData === 'object') {
+    obj = rawData as Record<string, unknown>;
+  }
+
+  if (!obj) return { type: '', token: '' };
+
+  const rawType = typeof obj.type === 'string' ? obj.type : '';
+  const nested =
+    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null;
+  const candidate =
+    obj.token ??
+    obj.ssoToken ??
+    obj.jwt ??
+    obj.accessToken ??
+    obj.access_token ??
+    obj.idToken ??
+    obj.id_token ??
+    nested?.token ??
+    nested?.ssoToken ??
+    nested?.jwt;
+
+  const rawToken = typeof candidate === 'string' ? candidate.trim() : '';
+  return { type: rawType, token: rawToken };
 }
 
 const App: React.FC = () => {
@@ -110,7 +195,10 @@ const App: React.FC = () => {
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const lastInputEmoteRef = useRef<number>(0);
   const ssoTokenInFlightRef = useRef<boolean>(false);
-  const authReadyNotifiedRef = useRef<boolean>(false);
+  const authenticatedRef = useRef<boolean>(false);
+  const ssoOriginRef = useRef<string | null>(null);
+  const observedParentOriginRef = useRef<string | null>(null);
+  const memorySessionTokenRef = useRef<string | null>(null);
 
   const avatarStorageKey = `nexto_profile_avatar_${user?.uid || 'guest'}`;
 
@@ -148,22 +236,22 @@ const App: React.FC = () => {
   useEffect(() => {
     let active = true;
 
-    const handleParentMessage = async (event: MessageEvent) => {
-      if (!isAllowedParentOrigin(event.origin)) return;
-      if (isInsideIframe() && event.source && event.source !== window.parent) return;
-
-      const payload = event.data as Record<string, unknown> | null;
-      if (!payload || typeof payload !== 'object') return;
-
-      const rawType = typeof payload.type === 'string' ? payload.type : '';
-      const rawToken = typeof payload.token === 'string' ? payload.token.trim() : '';
-      const looksLikeJwt = rawToken.split('.').length === 3;
-
-      if (!rawToken || (!ACCEPTED_PARENT_TOKEN_TYPES.has(rawType) && !looksLikeJwt)) {
-        return;
+    const postReadyToParent = (authenticated: boolean, currentUser?: NextAccountUser | null) => {
+      if (!isInsideIframe() || !window.parent) return;
+      try {
+        window.parent.postMessage(
+          authenticated && currentUser
+            ? { type: 'NEXTO_AUTH_READY', authenticated: true, user: currentUser }
+            : { type: 'NEXTO_AUTH_READY', authenticated: false },
+          getParentTargetOrigin(observedParentOriginRef.current, ssoOriginRef.current),
+        );
+      } catch {
+        // ignore postMessage errors
       }
+    };
 
-      if (ssoTokenInFlightRef.current) return;
+    const exchangeSsoToken = async (rawToken: string, replyOrigin?: string) => {
+      if (!rawToken || ssoTokenInFlightRef.current) return;
       ssoTokenInFlightRef.current = true;
       setSsoBridgeError(null);
 
@@ -176,24 +264,46 @@ const App: React.FC = () => {
         });
         const data = (await res.json().catch(() => ({}))) as {
           user?: NextAccountUser;
+          sessionToken?: string;
+          ssoOrigin?: string;
           error?: string;
         };
+
+        if (data.ssoOrigin) {
+          ssoOriginRef.current = data.ssoOrigin;
+        }
 
         if (!res.ok || !data.user) {
           throw new Error(data.error || 'Could not verify Next sign-in token.');
         }
 
         if (!active) return;
+        authenticatedRef.current = true;
+        if (data.sessionToken) {
+          memorySessionTokenRef.current = data.sessionToken;
+        }
+        try {
+          sessionStorage.removeItem('nexto_skip_auto_sso');
+        } catch {
+          // ignore storage errors
+        }
+
         setUser(data.user);
         setIsLoginModalOpen(false);
         setIsCheckingAuth(false);
-        authReadyNotifiedRef.current = false;
 
         try {
           if (isInsideIframe() && window.parent) {
+            const targetOrigin =
+              replyOrigin &&
+              replyOrigin !== window.location.origin &&
+              isAllowedParentOrigin(replyOrigin, ssoOriginRef.current)
+                ? replyOrigin
+                : getParentTargetOrigin(observedParentOriginRef.current, ssoOriginRef.current);
+
             window.parent.postMessage(
               { type: 'NEXTO_AUTH_SUCCESS', authenticated: true, user: data.user },
-              isAllowedParentOrigin(event.origin) ? event.origin : getParentTargetOrigin(),
+              targetOrigin,
             );
           }
         } catch {
@@ -202,32 +312,179 @@ const App: React.FC = () => {
       } catch (err) {
         if (!active) return;
         setSsoBridgeError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
+        setIsLoginModalOpen(true);
+        setIsCheckingAuth(false);
       } finally {
         ssoTokenInFlightRef.current = false;
       }
     };
 
+    const processIncomingMessage = (
+      rawData: unknown,
+      origin: string,
+      source: MessageEventSource | null,
+    ) => {
+      if (!origin || !isAllowedParentOrigin(origin, ssoOriginRef.current)) return;
+      if (isInsideIframe() && source && source !== window.parent && source !== window.top) return;
+
+      if (origin !== window.location.origin) {
+        observedParentOriginRef.current = origin;
+      }
+
+      const { type: rawType, token: rawToken } = parseParentSsoPayload(rawData);
+
+      if (PARENT_PING_TYPES.has(rawType)) {
+        postReadyToParent(authenticatedRef.current);
+        return;
+      }
+
+      const looksLikeJwt = rawToken.split('.').length === 3;
+      if (!rawToken || (!ACCEPTED_PARENT_TOKEN_TYPES.has(rawType) && !looksLikeJwt)) {
+        return;
+      }
+
+      void exchangeSsoToken(rawToken, origin);
+    };
+
+    const handleParentMessage = (event: MessageEvent) => {
+      processIncomingMessage(event.data, event.origin, event.source);
+    };
+
     window.addEventListener('message', handleParentMessage);
 
-    fetch('/api/auth/me', { credentials: 'include' })
+    // Unhook and drain any messages buffered before React mounted (e.g. iframe onLoad)
+    if (window.__nextoEarlySsoHandler) {
+      window.removeEventListener('message', window.__nextoEarlySsoHandler);
+      delete window.__nextoEarlySsoHandler;
+    }
+    const buffered = window.__nextoEarlySsoMessages;
+    if (Array.isArray(buffered) && buffered.length > 0) {
+      window.__nextoEarlySsoMessages = [];
+      for (const item of buffered) {
+        processIncomingMessage(item.data, item.origin, item.source);
+      }
+    }
+
+    // Check URL search/hash for direct SSO token handoff (?token=... or ?sso_token=...)
+    let urlToken = '';
+    let hasAuthError = false;
+    let hasAutoSsoParam = false;
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(
+        window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '',
+      );
+      hasAuthError = searchParams.has('auth_error');
+      hasAutoSsoParam =
+        searchParams.get('auto_sso') === '1' ||
+        searchParams.get('sso') === '1' ||
+        searchParams.get('from') === 'next';
+
+      urlToken = (
+        searchParams.get('token') ||
+        searchParams.get('sso_token') ||
+        searchParams.get('jwt') ||
+        hashParams.get('token') ||
+        hashParams.get('sso_token') ||
+        ''
+      ).trim();
+
+      if (urlToken) {
+        searchParams.delete('token');
+        searchParams.delete('sso_token');
+        searchParams.delete('jwt');
+        hashParams.delete('token');
+        hashParams.delete('sso_token');
+        const nextSearch = searchParams.toString() ? `?${searchParams.toString()}` : '';
+        const nextHash = hashParams.toString() ? `#${hashParams.toString()}` : '';
+        window.history.replaceState({}, '', `${window.location.pathname}${nextSearch}${nextHash}`);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+
+    if (urlToken && urlToken.split('.').length === 3) {
+      void exchangeSsoToken(urlToken);
+    }
+
+    const headers: Record<string, string> = {};
+    if (memorySessionTokenRef.current) {
+      headers.Authorization = `Bearer ${memorySessionTokenRef.current}`;
+    }
+
+    fetch('/api/auth/me', { credentials: 'include', headers })
       .then(async (res) => {
-        if (!res.ok) return null;
-        return (await res.json()) as { user?: NextAccountUser | null };
+        const parsed = (await res.json().catch(() => null)) as {
+          user?: NextAccountUser | null;
+          ssoOrigin?: string;
+        } | null;
+        if (parsed?.ssoOrigin) {
+          ssoOriginRef.current = parsed.ssoOrigin;
+        }
+        return res.ok ? parsed : null;
       })
-      .then((data) => {
+      .then(async (data) => {
         if (!active) return;
         if (data?.user) {
+          authenticatedRef.current = true;
           setUser(data.user);
           setIsLoginModalOpen(false);
-        } else {
-          setIsLoginModalOpen(true);
+          setIsCheckingAuth(false);
+          postReadyToParent(true, data.user);
+          return;
         }
+
+        // Do not clobber an in-flight or already completed parent postMessage / URL token login
+        if (authenticatedRef.current || ssoTokenInFlightRef.current) {
+          return;
+        }
+
+        // In top-level navigation arriving from Next (or ?auto_sso=1), sign in automatically
+        let skipAutoSso = false;
+        try {
+          skipAutoSso = sessionStorage.getItem('nexto_skip_auto_sso') === '1';
+        } catch {
+          // ignore storage errors
+        }
+
+        let referrerIsNext = false;
+        try {
+          if (document.referrer) {
+            const refOrigin = new URL(document.referrer).origin;
+            const expectedOrigin = ssoOriginRef.current || 'https://next-nexto.vercel.app';
+            referrerIsNext =
+              refOrigin === expectedOrigin ||
+              new URL(document.referrer).hostname.toLowerCase() === 'next-nexto.vercel.app';
+          }
+        } catch {
+          // ignore referrer errors
+        }
+
+        if (!isInsideIframe() && !hasAuthError && !skipAutoSso && (referrerIsNext || hasAutoSsoParam)) {
+          try {
+            const origin = encodeURIComponent(window.location.origin);
+            const urlRes = await fetch(`/api/auth/next/url?origin=${origin}`, {
+              credentials: 'include',
+            });
+            const urlData = (await urlRes.json().catch(() => ({}))) as { url?: string };
+            if (urlRes.ok && urlData.url) {
+              window.location.assign(urlData.url);
+              return;
+            }
+          } catch {
+            // fall back to modal below
+          }
+        }
+
+        if (!active || authenticatedRef.current || ssoTokenInFlightRef.current) return;
+        setIsLoginModalOpen(true);
+        setIsCheckingAuth(false);
       })
       .catch(() => {
-        if (active) setIsLoginModalOpen(true);
-      })
-      .finally(() => {
-        if (active) setIsCheckingAuth(false);
+        if (active && !authenticatedRef.current && !ssoTokenInFlightRef.current) {
+          setIsLoginModalOpen(true);
+          setIsCheckingAuth(false);
+        }
       });
 
     return () => {
@@ -237,24 +494,42 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (isCheckingAuth || user) {
-      authReadyNotifiedRef.current = false;
+    if (isCheckingAuth || user || !isInsideIframe()) {
       return;
     }
-    if (isInsideIframe() && !authReadyNotifiedRef.current) {
-      authReadyNotifiedRef.current = true;
+
+    const emitReady = () => {
+      if (authenticatedRef.current || ssoTokenInFlightRef.current) return;
       try {
         window.parent.postMessage(
           { type: 'NEXTO_AUTH_READY', authenticated: false },
-          getParentTargetOrigin(),
+          getParentTargetOrigin(observedParentOriginRef.current, ssoOriginRef.current),
         );
       } catch {
         // ignore postMessage errors
       }
-    }
+    };
+
+    emitReady();
+    const timers = [
+      window.setTimeout(emitReady, 400),
+      window.setTimeout(emitReady, 1200),
+      window.setTimeout(emitReady, 2500),
+    ];
+
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
   }, [isCheckingAuth, user]);
 
   const handleLogout = useCallback(async () => {
+    try {
+      sessionStorage.setItem('nexto_skip_auto_sso', '1');
+    } catch {
+      // ignore storage errors
+    }
+    authenticatedRef.current = false;
+    memorySessionTokenRef.current = null;
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',

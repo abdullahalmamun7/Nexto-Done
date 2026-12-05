@@ -31,6 +31,11 @@ async function startServer() {
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
     const requestedVoice = reqUrl.searchParams.get('voiceName') || 'Zephyr';
     const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Zephyr';
+    const requestedLang = reqUrl.searchParams.get('lang') === 'en-US' ? 'en-US' : 'bn-BD';
+    const liveSystemInstruction =
+      requestedLang === 'bn-BD'
+        ? `${SYSTEM_INSTRUCTION}\n\nVOICE CONVERSATION LANGUAGE: The user has selected Bengali (Bangla). You MUST understand their speech in Bengali or English and ALWAYS reply aloud in natural, polite spoken Bengali (বাংলা). Keep answers concise and conversational.`
+        : `${SYSTEM_INSTRUCTION}\n\nVOICE CONVERSATION LANGUAGE: The user has selected English. You MUST always reply aloud in natural, polite spoken English. Keep answers concise and conversational.`;
 
     let ai: GoogleGenAI;
     try {
@@ -113,7 +118,7 @@ async function startServer() {
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName } },
           },
-          systemInstruction: SYSTEM_INSTRUCTION,
+          systemInstruction: liveSystemInstruction,
         },
         callbacks: {
           onopen: () => {

@@ -80,6 +80,12 @@ export default function NextLoginModal({
     setError(null);
 
     try {
+      sessionStorage.removeItem('nexto_skip_auto_sso');
+    } catch {
+      // ignore storage errors
+    }
+
+    try {
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(`/api/auth/next/url?origin=${origin}`, {
         credentials: 'include',
