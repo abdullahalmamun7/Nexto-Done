@@ -13,6 +13,14 @@ import { createApp, getAiClient, formatErrorMessage } from './server/app.js';
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
 
+let cachedLiveAi: GoogleGenAI | null = null;
+function getLiveAiClient(): GoogleGenAI {
+  if (!cachedLiveAi) {
+    cachedLiveAi = getAiClient('v1beta');
+  }
+  return cachedLiveAi;
+}
+
 async function startServer() {
   const app = createApp();
 
@@ -26,7 +34,7 @@ async function startServer() {
 
     let ai: GoogleGenAI;
     try {
-      ai = getAiClient('v1beta');
+      ai = getLiveAiClient();
     } catch (err) {
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify({ type: 'error', message: formatErrorMessage(err) }));
@@ -58,7 +66,15 @@ async function startServer() {
     clientWs.on('message', (rawData) => {
       if (isClosed) return;
       try {
-        const payload = JSON.parse(rawData.toString()) as { audio?: string };
+        const payload = JSON.parse(rawData.toString()) as { type?: string; audio?: string };
+
+        if (payload.type === 'audio_stream_end') {
+          if (liveSession) {
+            liveSession.sendRealtimeInput({ audioStreamEnd: true });
+          }
+          return;
+        }
+
         if (typeof payload.audio !== 'string' || payload.audio.length === 0) return;
 
         if (!liveSession) {
@@ -89,9 +105,11 @@ async function startServer() {
 
     try {
       const session = await ai.live.connect({
-        model: 'gemini-3.8-live',
+        model: 'gemini-4-live',
         config: {
           responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName } },
           },
@@ -109,6 +127,24 @@ async function startServer() {
             const serverContent = message.serverContent;
             if (!serverContent) return;
 
+            if (serverContent.inputTranscription?.text) {
+              clientWs.send(
+                JSON.stringify({
+                  type: 'input_transcript',
+                  text: serverContent.inputTranscription.text,
+                }),
+              );
+            }
+
+            if (serverContent.outputTranscription?.text) {
+              clientWs.send(
+                JSON.stringify({
+                  type: 'output_transcript',
+                  text: serverContent.outputTranscription.text,
+                }),
+              );
+            }
+
             for (const part of serverContent.modelTurn?.parts ?? []) {
               if (part.inlineData?.data) {
                 clientWs.send(
@@ -122,6 +158,10 @@ async function startServer() {
 
             if (serverContent.interrupted) {
               clientWs.send(JSON.stringify({ type: 'interrupted' }));
+            }
+
+            if (serverContent.turnComplete) {
+              clientWs.send(JSON.stringify({ type: 'turn_complete' }));
             }
           },
           onerror: (err) => {
