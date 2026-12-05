@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { RobotEmote, RobotState } from '../types';
 import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
+import NextoLogo from './NextoLogo';
 import {
   applyBrightnessSettings,
   buildRiggedNextoRobot,
@@ -48,6 +49,7 @@ const NextoRobot3D: React.FC<NextoRobot3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
 
   const stateRef = useRef<RobotState>(state);
   const audioLevelRef = useRef<number>(audioLevel);
@@ -104,11 +106,18 @@ const NextoRobot3D: React.FC<NextoRobot3DProps> = ({
     const width = Math.max(container.clientWidth, 120);
     const height = Math.max(container.clientHeight, 120);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      console.warn('WebGL unavailable, falling back to 2D logo:', err);
+      setWebglUnavailable(true);
+      return;
+    }
     renderer.setSize(width, height);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -581,6 +590,14 @@ const NextoRobot3D: React.FC<NextoRobot3DProps> = ({
       lightsRef.current = null;
     };
   }, [enableOrbit, cameraDistance, cameraY, targetY]);
+
+  if (webglUnavailable) {
+    return (
+      <div className={`relative w-full h-full flex items-center justify-center select-none ${className}`}>
+        <NextoLogo className="w-12 h-12" brightness={brightness} />
+      </div>
+    );
+  }
 
   return (
     <div className={`relative w-full h-full select-none ${className}`}>

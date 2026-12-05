@@ -12,6 +12,9 @@ interface ChatMessageProps {
   brightness?: number;
   activeEmote?: RobotEmote | null;
   emoteTriggerId?: number;
+  userAvatarSrc?: string | null;
+  userName?: string | null;
+  userUsername?: string | null;
 }
 
 const ChatMessage: React.FC<ChatMessageProps> = ({
@@ -20,6 +23,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   brightness,
   activeEmote,
   emoteTriggerId = 0,
+  userAvatarSrc,
+  userName,
+  userUsername,
 }) => {
   const isUser = message.role === 'user';
 
@@ -70,7 +76,12 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           )}
           {message.content && <p className="whitespace-pre-wrap">{message.content}</p>}
         </div>
-        <UserAvatar className="w-8 h-8" />
+        <UserAvatar
+          className="w-8 h-8"
+          src={userAvatarSrc}
+          name={userName}
+          username={userUsername}
+        />
       </motion.div>
     );
   }

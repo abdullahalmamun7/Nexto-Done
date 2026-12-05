@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, History, Settings, Trash2, X, Bot, RefreshCw, Maximize2, Minimize2, LogOut } from 'lucide-react';
+import { Mic, History, Settings, Trash2, X, Bot, RefreshCw, Maximize2, Minimize2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Message, RobotEmote } from './types';
 import ChatMessage from './components/ChatMessage';
@@ -11,7 +11,56 @@ import VoiceAssistant from './components/VoiceAssistant';
 import SettingsModal from './components/SettingsModal';
 import NextoCodeIDE from './components/nexto-code/NextoCodeIDE';
 import NextLoginModal, { type NextAccountUser } from './components/NextLoginModal';
+import ProfileMenu from './components/ProfileMenu';
+import ErrorBoundary from './components/ErrorBoundary';
+import { isSafeAvatarUrl } from './components/UserAvatar';
 import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
+
+const ACCEPTED_PARENT_TOKEN_TYPES = new Set([
+  'NEXT_SSO_TOKEN',
+  'NEXTO_AUTH_TOKEN',
+  'NEXT_AUTH_TOKEN',
+  'NEXTO_SSO_TOKEN',
+  'NEXT_SSO_SUCCESS',
+]);
+
+function isInsideIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function isAllowedParentOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (origin === window.location.origin) return true;
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'next-nexto.vercel.app' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.run.app')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getParentTargetOrigin(): string {
+  try {
+    if (document.referrer) {
+      const refOrigin = new URL(document.referrer).origin;
+      if (isAllowedParentOrigin(refOrigin)) return refOrigin;
+    }
+  } catch {
+    // ignore referrer errors
+  }
+  return '*';
+}
 
 const App: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -54,30 +103,156 @@ const App: React.FC = () => {
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
   const [user, setUser] = useState<NextAccountUser | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [ssoBridgeError, setSsoBridgeError] = useState<string | null>(null);
+  const [customAvatar, setCustomAvatar] = useState<string | null>(null);
 
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const lastInputEmoteRef = useRef<number>(0);
+  const ssoTokenInFlightRef = useRef<boolean>(false);
+  const authReadyNotifiedRef = useRef<boolean>(false);
+
+  const avatarStorageKey = `nexto_profile_avatar_${user?.uid || 'guest'}`;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(avatarStorageKey);
+      if (saved && isSafeAvatarUrl(saved)) {
+        setCustomAvatar(saved);
+      } else {
+        setCustomAvatar(null);
+      }
+    } catch {
+      setCustomAvatar(null);
+    }
+  }, [avatarStorageKey]);
+
+  const handleAvatarChange = useCallback(
+    (newAvatar: string | null) => {
+      setCustomAvatar(newAvatar);
+      try {
+        if (newAvatar && isSafeAvatarUrl(newAvatar)) {
+          localStorage.setItem(avatarStorageKey, newAvatar);
+        } else {
+          localStorage.removeItem(avatarStorageKey);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [avatarStorageKey],
+  );
+
+  const effectiveAvatar = customAvatar || (user?.avatar && isSafeAvatarUrl(user.avatar) ? user.avatar : null);
 
   useEffect(() => {
     let active = true;
+
+    const handleParentMessage = async (event: MessageEvent) => {
+      if (!isAllowedParentOrigin(event.origin)) return;
+      if (isInsideIframe() && event.source && event.source !== window.parent) return;
+
+      const payload = event.data as Record<string, unknown> | null;
+      if (!payload || typeof payload !== 'object') return;
+
+      const rawType = typeof payload.type === 'string' ? payload.type : '';
+      const rawToken = typeof payload.token === 'string' ? payload.token.trim() : '';
+      const looksLikeJwt = rawToken.split('.').length === 3;
+
+      if (!rawToken || (!ACCEPTED_PARENT_TOKEN_TYPES.has(rawType) && !looksLikeJwt)) {
+        return;
+      }
+
+      if (ssoTokenInFlightRef.current) return;
+      ssoTokenInFlightRef.current = true;
+      setSsoBridgeError(null);
+
+      try {
+        const res = await fetch('/api/auth/next/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ token: rawToken }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          user?: NextAccountUser;
+          error?: string;
+        };
+
+        if (!res.ok || !data.user) {
+          throw new Error(data.error || 'Could not verify Next sign-in token.');
+        }
+
+        if (!active) return;
+        setUser(data.user);
+        setIsLoginModalOpen(false);
+        setIsCheckingAuth(false);
+        authReadyNotifiedRef.current = false;
+
+        try {
+          if (isInsideIframe() && window.parent) {
+            window.parent.postMessage(
+              { type: 'NEXTO_AUTH_SUCCESS', authenticated: true, user: data.user },
+              isAllowedParentOrigin(event.origin) ? event.origin : getParentTargetOrigin(),
+            );
+          }
+        } catch {
+          // ignore cross-origin postMessage errors
+        }
+      } catch (err) {
+        if (!active) return;
+        setSsoBridgeError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
+      } finally {
+        ssoTokenInFlightRef.current = false;
+      }
+    };
+
+    window.addEventListener('message', handleParentMessage);
+
     fetch('/api/auth/me', { credentials: 'include' })
       .then(async (res) => {
         if (!res.ok) return null;
         return (await res.json()) as { user?: NextAccountUser | null };
       })
       .then((data) => {
-        if (active && data?.user) {
+        if (!active) return;
+        if (data?.user) {
           setUser(data.user);
+          setIsLoginModalOpen(false);
+        } else {
+          setIsLoginModalOpen(true);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) setIsLoginModalOpen(true);
+      })
       .finally(() => {
         if (active) setIsCheckingAuth(false);
       });
+
     return () => {
       active = false;
+      window.removeEventListener('message', handleParentMessage);
     };
   }, []);
+
+  useEffect(() => {
+    if (isCheckingAuth || user) {
+      authReadyNotifiedRef.current = false;
+      return;
+    }
+    if (isInsideIframe() && !authReadyNotifiedRef.current) {
+      authReadyNotifiedRef.current = true;
+      try {
+        window.parent.postMessage(
+          { type: 'NEXTO_AUTH_READY', authenticated: false },
+          getParentTargetOrigin(),
+        );
+      } catch {
+        // ignore postMessage errors
+      }
+    }
+  }, [isCheckingAuth, user]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -94,6 +269,7 @@ const App: React.FC = () => {
     setIsSettingsOpen(false);
     setIsHistoryOpen(false);
     setIsSylhetyAIOpen(false);
+    setIsLoginModalOpen(true);
   }, []);
 
   const initializeChat = useCallback(() => {
@@ -291,18 +467,20 @@ const App: React.FC = () => {
     <div className="flex flex-col h-screen bg-[#F9FAFB] text-gray-800 font-sans">
       <header className="bg-white p-4 border-b border-gray-200 shadow-sm flex justify-between items-center z-[60] sticky top-0">
         <div className="flex items-center gap-2.5">
-          <div className="w-12 h-14 flex-shrink-0">
-            <NextoRobot3D
-              state={isLoading ? 'thinking' : 'idle'}
-              brightness={robotBrightness}
-              activeEmote={activeEmote}
-              emoteTriggerId={emoteTriggerId}
-              onEmoteComplete={() => setActiveEmote(null)}
-              enableOrbit={false}
-              cameraDistance={4.85}
-              cameraY={1.5}
-              targetY={1.34}
-            />
+          <div className="w-12 h-14 flex-shrink-0 flex items-center justify-center">
+            <ErrorBoundary fallback={<NextoLogo className="w-10 h-10" brightness={robotBrightness} />}>
+              <NextoRobot3D
+                state={isLoading ? 'thinking' : 'idle'}
+                brightness={robotBrightness}
+                activeEmote={activeEmote}
+                emoteTriggerId={emoteTriggerId}
+                onEmoteComplete={() => setActiveEmote(null)}
+                enableOrbit={false}
+                cameraDistance={4.85}
+                cameraY={1.5}
+                targetY={1.34}
+              />
+            </ErrorBoundary>
           </div>
           <div>
             <h1 className="text-xl font-bold text-gray-800">Nexto</h1>
@@ -377,17 +555,13 @@ const App: React.FC = () => {
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 20v-5h-5m5 5l-1.5-1.5A9 9 0 012.5 12" />
             </svg>
           </button>
-          {user && (
-            <button
-              onClick={handleLogout}
-              className="px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 transition-colors rounded-full flex items-center gap-1 border border-red-200 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
-              aria-label="Logout"
-              title={`Logout (${user.name})`}
-            >
-              <LogOut size={14} />
-              <span className="hidden sm:inline">Logout</span>
-            </button>
-          )}
+          <ProfileMenu
+            user={user}
+            avatarSrc={effectiveAvatar}
+            onAvatarChange={handleAvatarChange}
+            onOpenLogin={() => setIsLoginModalOpen(true)}
+            onLogout={handleLogout}
+          />
         </div>
       </header>
       
@@ -400,6 +574,9 @@ const App: React.FC = () => {
             brightness={robotBrightness}
             activeEmote={activeEmote}
             emoteTriggerId={emoteTriggerId}
+            userAvatarSrc={effectiveAvatar}
+            userName={user?.name}
+            userUsername={user?.username}
           />
         ))}
       </main>
@@ -601,9 +778,15 @@ const App: React.FC = () => {
         </div>
       )}
       <NextLoginModal
-        isOpen={!user && !isCheckingAuth}
-        onLoginSuccess={(loggedInUser) => setUser(loggedInUser)}
+        isOpen={!isCheckingAuth && isLoginModalOpen}
+        isSwitchAccount={Boolean(user)}
+        onClose={() => setIsLoginModalOpen(false)}
+        onLoginSuccess={(loggedInUser) => {
+          setUser(loggedInUser);
+          setIsLoginModalOpen(false);
+        }}
         brightness={robotBrightness}
+        externalError={ssoBridgeError}
       />
     </div>
   );

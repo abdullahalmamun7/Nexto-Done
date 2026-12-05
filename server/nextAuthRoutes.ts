@@ -10,6 +10,7 @@ export interface NextSsoUser {
   username: string;
   name: string;
   email: string;
+  avatar?: string;
 }
 
 function getNextSsoUrl(): string {
@@ -212,6 +213,9 @@ function decryptSession(sealed: string): NextSsoUser | null {
       username: String(parsed.username || ''),
       name: String(parsed.name || ''),
       email: String(parsed.email || ''),
+      ...(typeof parsed.avatar === 'string' && parsed.avatar.startsWith('https://')
+        ? { avatar: parsed.avatar }
+        : {}),
     };
   } catch {
     return null;
@@ -285,6 +289,18 @@ function verifyHs256Jwt(token: string, secret: string): NextSsoUser {
   const username = String(payload.username || '').trim();
   const name = String(payload.name || '').trim();
   const email = String(payload.email || '').trim();
+  const rawAvatar = String(payload.avatar || payload.picture || payload.avatarUrl || '').trim();
+  let avatar: string | undefined;
+  if (rawAvatar) {
+    try {
+      const parsedAvatar = new URL(rawAvatar);
+      if (parsedAvatar.protocol === 'https:') {
+        avatar = parsedAvatar.toString();
+      }
+    } catch {
+      // ignore invalid avatar URL
+    }
+  }
 
   if (!uid || (!username && !name)) {
     throw new Error('Token payload is missing required user profile fields.');
@@ -295,10 +311,11 @@ function verifyHs256Jwt(token: string, secret: string): NextSsoUser {
     username: username || name,
     name: name || username,
     email,
+    ...(avatar ? { avatar } : {}),
   };
 }
 
-function renderPopupHtml(payload: Record<string, unknown>, messageText: string, errorRedirectQuery?: string): string {
+function renderCallbackHtml(payload: Record<string, unknown>, messageText: string, errorRedirectQuery?: string): string {
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   const escapedText = messageText
     .replace(/&/g, '&amp;')
@@ -306,6 +323,7 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string, 
     .replace(/>/g, '&gt;');
   const fallbackHref = errorRedirectQuery ? `/?auth_error=${encodeURIComponent(errorRedirectQuery)}` : '/';
   const safeFallbackHref = JSON.stringify(fallbackHref).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  const escapedHref = fallbackHref.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -317,21 +335,22 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string, 
   <body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:28px 24px;max-width:360px;width:100%;box-shadow:0 10px 30px rgba(15,23,42,0.06);">
       <p style="font-size:15px;font-weight:600;margin:0 0 8px 0;">${escapedText}</p>
-      <p style="font-size:12px;color:#64748b;margin:0;">Completing sign-in...</p>
+      <p style="font-size:12px;color:#64748b;margin:0 0 16px 0;">Returning to Nexto...</p>
+      <a href="${escapedHref}" style="display:inline-block;padding:8px 16px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:600;">Continue</a>
     </div>
     <script>
       (function () {
         var data = ${safeJson};
         var fallbackHref = ${safeFallbackHref};
-        if (window.opener && !window.opener.closed) {
-          try {
-            window.opener.postMessage(data, window.location.origin);
-          } catch (e) {
-            window.opener.postMessage(data, '*');
+        try {
+          if (window.parent && window.parent !== window.self) {
+            window.parent.postMessage(data, '*');
           }
-          setTimeout(function () { window.close(); }, 250);
-        } else {
+        } catch (e) {}
+        try {
           window.location.replace(fallbackHref);
+        } catch (e) {
+          window.location.href = fallbackHref;
         }
       })();
     </script>
@@ -403,7 +422,7 @@ export function registerNextAuthRoutes(app: Express) {
 
     if (authError) {
       res.status(400).send(
-        renderPopupHtml(
+        renderCallbackHtml(
           { type: 'NEXT_SSO_ERROR', error: authError },
           `Sign-in cancelled or failed: ${authError}`,
           authError,
@@ -418,7 +437,7 @@ export function registerNextAuthRoutes(app: Express) {
     if (!verifyState(state, cookieState)) {
       const msg = 'Invalid or expired authentication state. Please try again.';
       res.status(400).send(
-        renderPopupHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
+        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
       );
       return;
     }
@@ -426,7 +445,7 @@ export function registerNextAuthRoutes(app: Express) {
     if (!token) {
       const msg = 'Missing authentication token from Next.';
       res.status(400).send(
-        renderPopupHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
+        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
       );
       return;
     }
@@ -435,7 +454,7 @@ export function registerNextAuthRoutes(app: Express) {
     if (!secret) {
       const msg = 'Server is missing NEXT_SSO_SECRET configuration.';
       res.status(500).send(
-        renderPopupHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
+        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
       );
       return;
     }
@@ -450,7 +469,7 @@ export function registerNextAuthRoutes(app: Express) {
       });
 
       res.status(200).send(
-        renderPopupHtml(
+        renderCallbackHtml(
           { type: 'NEXT_SSO_SUCCESS', user },
           `Signed in as @${user.username}`,
         ),
@@ -458,8 +477,58 @@ export function registerNextAuthRoutes(app: Express) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication token verification failed.';
       res.status(401).send(
-        renderPopupHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
+        renderCallbackHtml({ type: 'NEXT_SSO_ERROR', error: msg }, msg, msg),
       );
+    }
+  });
+
+  // 3b. Direct token verification endpoint for embedded iframe parent-to-child SSO
+  app.post('/api/auth/next/session', (req: Request, res: Response) => {
+    const origin = req.headers.origin;
+    const host = (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host']
+      : req.get('host')) || '';
+
+    if (origin && host) {
+      try {
+        const originHost = new URL(origin).host.toLowerCase();
+        if (originHost !== host.toLowerCase()) {
+          res.status(403).json({ error: 'Invalid request origin.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+    }
+
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!token) {
+      res.status(400).json({ error: 'Missing signed SSO token.' });
+      return;
+    }
+
+    const secret = getNextSsoSecret();
+    if (!secret) {
+      res.status(500).json({ error: 'Server is missing NEXT_SSO_SECRET configuration.' });
+      return;
+    }
+
+    try {
+      const user = verifyHs256Jwt(token, secret);
+      const sessionToken = encryptSession(user);
+      const isHttps = isHttpsRequest(req);
+
+      appendCookie(res, 'nexto_sso_session', sessionToken, {
+        maxAgeSec: 7 * 24 * 60 * 60,
+        isHttps,
+      });
+
+      res.json({ user });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Authentication token verification failed.',
+      });
     }
   });
 
