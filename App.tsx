@@ -592,6 +592,14 @@ const App: React.FC = () => {
       />
 
       {/* Next SSO Session Guard */}
+      {isCheckingAuth && !user && (
+        <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center z-[100] p-4">
+          <div className="bg-white rounded-2xl shadow-xl px-6 py-5 border border-slate-200 flex items-center gap-3">
+            <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            <span className="text-sm font-medium text-slate-700">Checking session...</span>
+          </div>
+        </div>
+      )}
       <NextLoginModal
         isOpen={!user && !isCheckingAuth}
         onLoginSuccess={(loggedInUser) => setUser(loggedInUser)}

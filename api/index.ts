@@ -12,31 +12,47 @@ function getApp(): Express {
 
 export default function handler(req: any, res: any) {
   try {
-    const queryPath = req.query?.path;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url || '/api', 'http://localhost');
+    } catch {
+      parsedUrl = new URL('/api', 'http://localhost');
+    }
+
+    const rawQueryPath = req.query?.path;
+    const hasQueryPath = rawQueryPath !== undefined || parsedUrl.searchParams.has('path');
+    const resolvedQueryPath =
+      rawQueryPath !== undefined
+        ? Array.isArray(rawQueryPath)
+          ? rawQueryPath.join('/')
+          : String(rawQueryPath)
+        : (parsedUrl.searchParams.get('path') ?? '');
+
     const forwardedUri = req.headers?.['x-forwarded-uri'];
     const matchedPath = req.headers?.['x-matched-path'];
 
-    if (queryPath) {
-      const subpath = Array.isArray(queryPath) ? queryPath.join('/') : String(queryPath);
-      const cleanSubpath = subpath.replace(/^\/+/, '');
-      try {
-        const urlObj = new URL(req.url || '/api', 'http://localhost');
-        urlObj.searchParams.delete('path');
-        const remainingQuery = urlObj.search;
-        req.url = `/api/${cleanSubpath}${remainingQuery}`;
-      } catch {
-        req.url = `/api/${cleanSubpath}`;
-      }
+    if (hasQueryPath) {
+      const cleanSubpath = resolvedQueryPath.replace(/^\/+|\/+$/g, '') || 'health';
+      parsedUrl.searchParams.delete('path');
+      const remainingQuery = parsedUrl.search;
+      req.url = `/api/${cleanSubpath}${remainingQuery}`;
     } else if (typeof forwardedUri === 'string' && forwardedUri.startsWith('/api')) {
-      req.url = forwardedUri;
+      const cleanForwarded =
+        forwardedUri === '/api' || forwardedUri === '/api/' ? '/api/health' : forwardedUri;
+      req.url = cleanForwarded;
     } else if (
       typeof matchedPath === 'string' &&
       matchedPath.startsWith('/api/') &&
       matchedPath !== '/api/index'
     ) {
-      req.url = matchedPath;
-    } else if (!req.url || req.url === '/' || req.url === '/api' || req.url === '/api/') {
-      req.url = '/api/health';
+      req.url = `${matchedPath}${parsedUrl.search}`;
+    } else if (
+      !req.url ||
+      req.url === '/' ||
+      parsedUrl.pathname === '/api' ||
+      parsedUrl.pathname === '/api/'
+    ) {
+      req.url = `/api/health${parsedUrl.search}`;
     }
 
     const app = getApp();

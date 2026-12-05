@@ -68,7 +68,7 @@ export function createApp(): Express {
     next();
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get(['/api', '/api/', '/api/health'], (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
