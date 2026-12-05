@@ -7,8 +7,8 @@ import {
   Modality,
   type LiveServerMessage,
 } from '@google/genai';
-import { SYSTEM_INSTRUCTION } from './constants.ts';
-import { createApp, getAiClient, formatErrorMessage } from './server/app.ts';
+import { SYSTEM_INSTRUCTION } from './constants.js';
+import { createApp, getAiClient, formatErrorMessage } from './server/app.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);

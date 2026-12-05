@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, History, Settings, Trash2, X, Bot, RefreshCw, Maximize2, Minimize2 } from 'lucide-react';
+import { Mic, History, Settings, Trash2, X, Bot, RefreshCw, Maximize2, Minimize2, LogOut } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Message, RobotEmote } from './types';
 import ChatMessage from './components/ChatMessage';
@@ -10,6 +10,7 @@ import NextoLogo from './components/NextoLogo';
 import VoiceAssistant from './components/VoiceAssistant';
 import SettingsModal from './components/SettingsModal';
 import NextoCodeIDE from './components/nexto-code/NextoCodeIDE';
+import NextLoginModal, { type NextAccountUser } from './components/NextLoginModal';
 import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
 
 const App: React.FC = () => {
@@ -51,9 +52,49 @@ const App: React.FC = () => {
   });
   const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
+  const [user, setUser] = useState<NextAccountUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const lastInputEmoteRef = useRef<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { user?: NextAccountUser | null };
+      })
+      .then((data) => {
+        if (active && data?.user) {
+          setUser(data.user);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsCheckingAuth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch {
+      // ignore
+    }
+    setUser(null);
+    setIsCodeOpen(false);
+    setIsVoiceOpen(false);
+    setIsSettingsOpen(false);
+    setIsHistoryOpen(false);
+    setIsSylhetyAIOpen(false);
+  }, []);
 
   const initializeChat = useCallback(() => {
     try {
@@ -265,10 +306,17 @@ const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl font-bold text-gray-800">Nexto</h1>
-            <p className="text-sm text-gray-500 flex items-center">
+            <div className="flex items-center gap-2">
+              <p className="text-xs sm:text-sm text-gray-500 flex items-center">
                 <span className="h-2 w-2 bg-green-500 rounded-full mr-1.5 animate-pulse"></span>
-                Your Nexto
-            </p>
+                {user ? `@${user.username}` : 'Your Nexto'}
+              </p>
+              {user && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100 font-medium hidden sm:inline-block">
+                  {user.name}
+                </span>
+              )}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 sm:gap-3">
@@ -329,6 +377,17 @@ const App: React.FC = () => {
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 20v-5h-5m5 5l-1.5-1.5A9 9 0 012.5 12" />
             </svg>
           </button>
+          {user && (
+            <button
+              onClick={handleLogout}
+              className="px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 transition-colors rounded-full flex items-center gap-1 border border-red-200 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Logout"
+              title={`Logout (${user.name})`}
+            >
+              <LogOut size={14} />
+              <span className="hidden sm:inline">Logout</span>
+            </button>
+          )}
         </div>
       </header>
       
@@ -529,6 +588,13 @@ const App: React.FC = () => {
       <NextoCodeIDE
         isOpen={isCodeOpen}
         onClose={() => setIsCodeOpen(false)}
+        brightness={robotBrightness}
+      />
+
+      {/* Next SSO Session Guard */}
+      <NextLoginModal
+        isOpen={!user && !isCheckingAuth}
+        onLoginSuccess={(loggedInUser) => setUser(loggedInUser)}
         brightness={robotBrightness}
       />
     </div>

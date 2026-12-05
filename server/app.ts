@@ -5,10 +5,11 @@ import {
   type GenerateContentResponse,
   type Part,
 } from '@google/genai';
-import { SYSTEM_INSTRUCTION } from '../constants.ts';
-import type { Message } from '../types.ts';
-import { registerGitHubRoutes } from './githubRoutes.ts';
-import { registerCodeAgentRoutes } from './codeAgentRoutes.ts';
+import { SYSTEM_INSTRUCTION } from '../constants.js';
+import type { Message } from '../types.js';
+import { registerGitHubRoutes } from './githubRoutes.js';
+import { registerCodeAgentRoutes } from './codeAgentRoutes.js';
+import { registerNextAuthRoutes } from './nextAuthRoutes.js';
 
 const IMAGE_DATA_URL_RE = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/;
 
@@ -73,6 +74,7 @@ export function createApp(): Express {
 
   registerGitHubRoutes(app);
   registerCodeAgentRoutes(app, () => getAiClient());
+  registerNextAuthRoutes(app);
 
   app.post('/api/chat/stream', async (req: Request, res: Response) => {
     const body = req.body as {

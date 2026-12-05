@@ -1,5 +1,5 @@
 import { type Express, type Request, type Response } from 'express';
-import { createOAuthState, decryptToken, encryptToken, verifyOAuthState } from './cryptoSession.ts';
+import { createOAuthState, decryptToken, encryptToken, verifyOAuthState } from './cryptoSession.js';
 
 const GITHUB_CLIENT_ID_FALLBACK = 'Ov23liOJduMkCIWU262G';
 const GITHUB_OWNER_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
