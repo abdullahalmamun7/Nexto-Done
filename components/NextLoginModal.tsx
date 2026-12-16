@@ -4,6 +4,7 @@ import NextoRobot3D from './NextoRobot3D';
 import NextoLogo from './NextoLogo';
 import ErrorBoundary from './ErrorBoundary';
 import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
+import { isAllowedOriginStrictly, withClientSealHeaders } from '../utils/clientSecurity';
 
 export interface NextAccountUser {
   uid: string;
@@ -89,6 +90,7 @@ export default function NextLoginModal({
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(`/api/auth/next/url?origin=${origin}`, {
         credentials: 'include',
+        headers: withClientSealHeaders(),
       });
       const data = await safeParseJson<{ url?: string; error?: string }>(res);
       if (!res.ok || !data.url) {
@@ -97,7 +99,18 @@ export default function NextLoginModal({
 
       try {
         if (window.self !== window.top && window.parent) {
-          window.parent.postMessage({ type: 'NEXTO_AUTH_REQUEST', url: data.url }, '*');
+          let targetOrigin = 'https://next-nexto.vercel.app';
+          try {
+            if (document.referrer) {
+              const refOrigin = new URL(document.referrer).origin;
+              if (isAllowedOriginStrictly(refOrigin)) {
+                targetOrigin = refOrigin;
+              }
+            }
+          } catch {
+            // keep default Next origin
+          }
+          window.parent.postMessage({ type: 'NEXTO_AUTH_REQUEST', url: data.url }, targetOrigin);
         }
       } catch {
         // ignore cross-origin postMessage errors

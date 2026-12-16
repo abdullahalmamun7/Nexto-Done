@@ -2,24 +2,33 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   Columns2,
+  Copy,
+  CopyPlus,
   Download,
+  ExternalLink,
   Eye,
   FileCode2,
   FolderGit2,
   FolderOpen,
   Github,
+  Globe,
   ImagePlus,
   Layers,
   Loader2,
   PanelLeft,
+  Plus,
+  Rocket,
   Send,
+  Sparkles,
   Square,
   Trash2,
   Undo2,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import NextoLogo from '../NextoLogo';
@@ -30,13 +39,30 @@ import type {
   ConsoleEntry,
   GitHubAccount,
   LinkedGitHubRepo,
+  SelectedPreviewElement,
+  VibeProject,
 } from '../../types';
 import { STARTER_TEMPLATES } from '../../utils/starterTemplates';
 import { exportWorkspaceAsZip, importFromDeviceFiles } from '../../utils/zipTransfer';
+import {
+  analyzeWorkspaceDiagnostics,
+  buildPreviewSrcDoc,
+} from '../../utils/codePreviewBuilder';
+import {
+  createDefaultProject,
+  deleteStoredProject,
+  getSavedActiveProjectId,
+  loadAllProjects,
+  loadSessionGitHubAccounts,
+  saveProject,
+  saveSessionGitHubAccounts,
+  setSavedActiveProjectId,
+} from '../../utils/ideStorage';
 import FileTree from './FileTree';
 import CodeEditorPane from './CodeEditorPane';
 import LivePreviewPane from './LivePreviewPane';
 import GitHubPanelModal from './GitHubPanelModal';
+import { withClientSealHeaders } from '../../utils/clientSecurity';
 
 interface NextoCodeIDEProps {
   isOpen: boolean;
@@ -53,41 +79,12 @@ interface ToastState {
   tone: 'info' | 'success' | 'error';
 }
 
-const WORKSPACE_STORAGE_KEY = 'nexto_code_workspace_v1';
-
 const QUICK_PROMPTS = [
   'Build a modern dark SaaS landing page with pricing toggle and interactive features',
-  'Create a responsive expense tracker app with charts and local storage',
-  'Turn this workspace into a sleek developer portfolio with project cards',
-  'Build an interactive Pomodoro focus timer with task list and soundless visual ring',
+  'Create a responsive expense tracker app with Recharts graphs and local state',
+  'Build a full-stack feedback board using api/feedback.ts endpoints and live updates',
+  'Build an interactive Pomodoro focus timer with task list and visual progress ring',
 ];
-
-function getInitialWorkspace(): {
-  projectName: string;
-  files: Record<string, string>;
-} {
-  try {
-    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as {
-        projectName?: string;
-        files?: Record<string, string>;
-      };
-      if (parsed?.files && typeof parsed.files === 'object' && Object.keys(parsed.files).length > 0) {
-        return {
-          projectName: parsed.projectName || 'nexto-vibe-app',
-          files: parsed.files,
-        };
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return {
-    projectName: 'nexto-vibe-app',
-    files: { ...STARTER_TEMPLATES[0].files },
-  };
-}
 
 function getDefaultEntryFile(files: Record<string, string>): string | null {
   const preferred = ['src/App.tsx', 'src/App.jsx', 'App.tsx', 'index.html'];
@@ -99,22 +96,31 @@ function getDefaultEntryFile(files: Record<string, string>): string | null {
 }
 
 const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness }) => {
-  const initial = useMemo(() => getInitialWorkspace(), []);
+  const initialProject = useMemo(() => createDefaultProject(0), []);
+  const initialGitHubSession = useMemo(() => loadSessionGitHubAccounts(), []);
 
-  const [projectName, setProjectName] = useState<string>(initial.projectName);
-  const [files, setFiles] = useState<Record<string, string>>(initial.files);
-  const [baselineFiles, setBaselineFiles] = useState<Record<string, string>>(initial.files);
+  // Multi-project state
+  const [projects, setProjects] = useState<VibeProject[]>([initialProject]);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialProject.id);
+  const [storageReady, setStorageReady] = useState(false);
+
+  const [projectName, setProjectName] = useState<string>(initialProject.name);
+  const [files, setFiles] = useState<Record<string, string>>(initialProject.files);
+  const [baselineFiles, setBaselineFiles] = useState<Record<string, string>>(initialProject.baselineFiles);
   const [openTabs, setOpenTabs] = useState<string[]>(() => {
-    const entry = getDefaultEntryFile(initial.files);
+    const entry = getDefaultEntryFile(initialProject.files);
     return entry ? [entry] : [];
   });
-  const [activeFile, setActiveFile] = useState<string | null>(() => getDefaultEntryFile(initial.files));
+  const [activeFile, setActiveFile] = useState<string | null>(() =>
+    getDefaultEntryFile(initialProject.files),
+  );
 
   // IDE layout state
   const [desktopView, setDesktopView] = useState<DesktopViewMode>('split');
   const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
   const [showExplorer, setShowExplorer] = useState<boolean>(true);
   const [showImportMenu, setShowImportMenu] = useState<boolean>(false);
+  const [showProjectMenu, setShowProjectMenu] = useState<boolean>(false);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const [previewRefreshKey, setPreviewRefreshKey] = useState<number>(0);
 
@@ -125,16 +131,31 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [agentStatus, setAgentStatus] = useState<string>('');
   const [liveOperations, setLiveOperations] = useState<CodeAgentOperation[]>([]);
+  const [autoFixEnabled, setAutoFixEnabled] = useState<boolean>(true);
+
+  // Visual element inspector
+  const [inspectMode, setInspectMode] = useState<boolean>(false);
+  const [selectedElement, setSelectedElement] = useState<SelectedPreviewElement | null>(null);
 
   // Runtime preview console
   const [consoleEntries, setConsoleEntries] = useState<ConsoleEntry[]>([]);
 
-  // GitHub state (sessionTokens remain strictly in React memory)
-  const [githubAccounts, setGithubAccounts] = useState<GitHubAccount[]>([]);
-  const [activeAccountId, setActiveAccountId] = useState<number | null>(null);
+  // GitHub state (encrypted server sessionTokens stored in sessionStorage)
+  const [githubAccounts, setGithubAccounts] = useState<GitHubAccount[]>(
+    initialGitHubSession.accounts,
+  );
+  const [activeAccountId, setActiveAccountId] = useState<number | null>(
+    initialGitHubSession.activeAccountId,
+  );
   const [linkedRepo, setLinkedRepo] = useState<LinkedGitHubRepo | null>(null);
   const [isGitHubModalOpen, setIsGitHubModalOpen] = useState<boolean>(false);
   const [githubModalTab, setGithubModalTab] = useState<'import' | 'create' | 'push'>('import');
+
+  // Share / Publish modal state
+  const [isPublishModalOpen, setIsPublishModalOpen] = useState<boolean>(false);
+  const [isPublishing, setIsPublishing] = useState<boolean>(false);
+  const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+  const [copiedPublishUrl, setCopiedPublishUrl] = useState<boolean>(false);
 
   // Toast feedback
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -143,18 +164,95 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
   const folderInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const importMenuRef = useRef<HTMLDivElement>(null);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const filesRef = useRef<Record<string, string>>(files);
+  const consoleEntriesRef = useRef<ConsoleEntry[]>(consoleEntries);
+  const autoFixAttemptsRef = useRef<number>(0);
+
+  const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    const id = Date.now();
+    setToast({ id, message, tone });
+    setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr));
+    }, 4200);
+  }, []);
+
+  const applyProjectToState = useCallback((project: VibeProject) => {
+    setActiveProjectId(project.id);
+    setSavedActiveProjectId(project.id);
+    setProjectName(project.name);
+    setFiles(project.files);
+    setBaselineFiles(project.baselineFiles);
+    setChatMessages(project.chatMessages);
+    setLinkedRepo(project.linkedRepo);
+    const entry = getDefaultEntryFile(project.files);
+    setOpenTabs(entry ? [entry] : []);
+    setActiveFile(entry);
+    setConsoleEntries([]);
+    setSelectedElement(null);
+    setInspectMode(false);
+    setPublishedUrl(null);
+    setPreviewRefreshKey((k) => k + 1);
+  }, []);
+
+  // Hydrate projects from IndexedDB on initial mount
+  useEffect(() => {
+    let mounted = true;
+    loadAllProjects()
+      .then((loaded) => {
+        if (!mounted || loaded.length === 0) return;
+        setProjects(loaded);
+        const savedId = getSavedActiveProjectId();
+        const chosen = loaded.find((p) => p.id === savedId) || loaded[0];
+        applyProjectToState(chosen);
+      })
+      .finally(() => {
+        if (mounted) setStorageReady(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [applyProjectToState]);
+
+  // Persist GitHub session accounts in sessionStorage
+  useEffect(() => {
+    saveSessionGitHubAccounts(githubAccounts, activeAccountId);
+  }, [githubAccounts, activeAccountId]);
 
   useEffect(() => {
     filesRef.current = files;
-    try {
-      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ projectName, files }));
-    } catch {
-      // ignore quota errors
-    }
-  }, [files, projectName]);
+  }, [files]);
+
+  useEffect(() => {
+    consoleEntriesRef.current = consoleEntries;
+  }, [consoleEntries]);
+
+  // Persist active project to IndexedDB
+  useEffect(() => {
+    if (!storageReady) return;
+    const timer = setTimeout(() => {
+      const updatedProject: VibeProject = {
+        id: activeProjectId,
+        name: projectName.trim() || 'nexto-vibe-app',
+        files,
+        baselineFiles,
+        chatMessages: chatMessages.slice(-60),
+        linkedRepo,
+        updatedAt: Date.now(),
+      };
+      setProjects((prev) => {
+        const exists = prev.some((p) => p.id === activeProjectId);
+        const nextList = exists
+          ? prev.map((p) => (p.id === activeProjectId ? updatedProject : p))
+          : [updatedProject, ...prev];
+        return [...nextList].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      saveProject(updatedProject);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [storageReady, activeProjectId, projectName, files, baselineFiles, chatMessages, linkedRepo]);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -167,18 +265,15 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
       if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
         setShowImportMenu(false);
       }
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setShowProjectMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    const id = Date.now();
-    setToast({ id, message, tone });
-    setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, 4200);
-  }, []);
+  const diagnostics = useMemo(() => analyzeWorkspaceDiagnostics(files), [files]);
 
   const openFileInEditor = useCallback((path: string) => {
     setActiveFile(path);
@@ -209,20 +304,17 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
     [openFileInEditor],
   );
 
-  const handleRenameFile = useCallback(
-    (oldPath: string, newPath: string) => {
-      setFiles((prev) => {
-        if (prev[oldPath] === undefined || prev[newPath] !== undefined) return prev;
-        const next = { ...prev };
-        next[newPath] = next[oldPath];
-        delete next[oldPath];
-        return next;
-      });
-      setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
-      setActiveFile((curr) => (curr === oldPath ? newPath : curr));
-    },
-    [],
-  );
+  const handleRenameFile = useCallback((oldPath: string, newPath: string) => {
+    setFiles((prev) => {
+      if (prev[oldPath] === undefined || prev[newPath] !== undefined) return prev;
+      const next = { ...prev };
+      next[newPath] = next[oldPath];
+      delete next[oldPath];
+      return next;
+    });
+    setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
+    setActiveFile((curr) => (curr === oldPath ? newPath : curr));
+  }, []);
 
   const handleDeleteFile = useCallback(
     (path: string) => {
@@ -259,10 +351,55 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
       setOpenTabs(entry ? [entry] : []);
       setActiveFile(entry);
       setConsoleEntries([]);
+      setPublishedUrl(null);
       setPreviewRefreshKey((k) => k + 1);
     },
     [],
   );
+
+  const handleCreateNewProject = async (templateIdx = 0) => {
+    const tpl = STARTER_TEMPLATES[templateIdx] || STARTER_TEMPLATES[0];
+    const nextProj = createDefaultProject(
+      templateIdx,
+      `${tpl.id}-${projects.length + 1}`,
+    );
+    setProjects((prev) => [nextProj, ...prev]);
+    await saveProject(nextProj);
+    applyProjectToState(nextProj);
+    setShowProjectMenu(false);
+    notify(`Created "${nextProj.name}"`, 'success');
+  };
+
+  const handleDuplicateProject = async () => {
+    const copy: VibeProject = {
+      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${projectName}-copy`,
+      files: { ...files },
+      baselineFiles: { ...baselineFiles },
+      chatMessages: [...chatMessages],
+      linkedRepo: null,
+      updatedAt: Date.now(),
+    };
+    setProjects((prev) => [copy, ...prev]);
+    await saveProject(copy);
+    applyProjectToState(copy);
+    setShowProjectMenu(false);
+    notify(`Duplicated to "${copy.name}"`, 'success');
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    if (projects.length <= 1) {
+      notify('At least one project must remain in workspace.', 'error');
+      return;
+    }
+    const remaining = projects.filter((p) => p.id !== id);
+    setProjects(remaining);
+    await deleteStoredProject(id);
+    if (activeProjectId === id && remaining[0]) {
+      applyProjectToState(remaining[0]);
+    }
+    notify('Project deleted.', 'info');
+  };
 
   const handleDeviceImport = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -309,6 +446,47 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
     }
   };
 
+  const handleDownloadStandaloneHtml = () => {
+    const html = buildPreviewSrcDoc(files);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${projectName.replace(/[^a-z0-9-_]/gi, '-') || 'nexto-app'}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Downloaded standalone HTML bundle.', 'success');
+  };
+
+  const handlePublishLive = async () => {
+    if (isPublishing) return;
+    setIsPublishing(true);
+    setPublishedUrl(null);
+    try {
+      const html = buildPreviewSrcDoc(files);
+      const res = await fetch('/api/code/publish', {
+        method: 'POST',
+        headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({
+          title: projectName,
+          html,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || 'Publish failed');
+      }
+      const fullUrl = `${window.location.origin}${data.url}`;
+      setPublishedUrl(fullUrl);
+      notify('Published sandboxed live preview link!', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not publish preview.', 'error');
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
   const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -323,16 +501,23 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
   };
 
   const runVibeAgent = useCallback(
-    async (customPrompt?: string) => {
+    async (customPrompt?: string, options?: { isAutoFix?: boolean }) => {
       const promptText = (customPrompt ?? promptInput).trim();
       const imagePayload = customPrompt ? undefined : attachedImage;
       if (isGenerating || (!promptText && !imagePayload)) return;
 
+      if (!options?.isAutoFix) {
+        autoFixAttemptsRef.current = 0;
+      }
+
+      const activeSelectedElement = customPrompt ? undefined : selectedElement;
       const snapshotBefore = { ...filesRef.current };
       const userMsg: CodeAgentMessage = {
         id: `u-${Date.now()}`,
         role: 'user',
-        content: promptText || 'Implement from attached screenshot',
+        content: activeSelectedElement
+          ? `[Target: <${activeSelectedElement.tagName}> ${activeSelectedElement.selectorHint}] ${promptText}`
+          : promptText || 'Implement from attached screenshot',
         image: imagePayload,
         timestamp: Date.now(),
       };
@@ -346,9 +531,10 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
       if (!customPrompt) {
         setPromptInput('');
         setAttachedImage(undefined);
+        setSelectedElement(null);
       }
       setIsGenerating(true);
-      setAgentStatus('Inspecting workspace...');
+      setAgentStatus(options?.isAutoFix ? 'Auto-fixing runtime preview issue...' : 'Inspecting workspace...');
       setLiveOperations([]);
 
       const collectedOps: CodeAgentOperation[] = [];
@@ -356,21 +542,25 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const recentErrors = consoleEntries
+      const recentErrors = consoleEntriesRef.current
         .filter((e) => e.level === 'error')
         .slice(-5)
         .map((e) => e.text);
 
+      let updatedAnyFile = false;
+
       try {
         const response = await fetch('/api/code/agent', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
           signal: controller.signal,
           body: JSON.stringify({
             prompt: promptText,
             imageBase64: imagePayload,
             files: filesRef.current,
             activeFilePath: activeFile || '',
+            selectedElement: activeSelectedElement || undefined,
             consoleErrors: recentErrors,
             history: historyPayload,
           }),
@@ -396,7 +586,6 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
-        let lastUpdatedFile: string | null = null;
 
         while (true) {
           const { done, value } = await reader.read();
@@ -425,7 +614,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
               evt = JSON.parse(rawJson);
             } catch {
               continue;
-            };
+            }
 
             if (evt.type === 'status' && evt.message) {
               setAgentStatus(evt.message);
@@ -435,11 +624,12 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             } else if (evt.type === 'file_update' && evt.path && typeof evt.content === 'string') {
               const targetPath = evt.path;
               const newContent = evt.content;
-              lastUpdatedFile = targetPath;
+              updatedAnyFile = true;
               setFiles((prev) => ({ ...prev, [targetPath]: newContent }));
               openFileInEditor(targetPath);
             } else if (evt.type === 'file_delete' && evt.path) {
               const delPath = evt.path;
+              updatedAnyFile = true;
               setFiles((prev) => {
                 const copy = { ...prev };
                 delete copy[delPath];
@@ -454,9 +644,9 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           }
         }
 
-        if (lastUpdatedFile) {
-          setPreviewRefreshKey((k) => k + 1);
+        if (updatedAnyFile) {
           setConsoleEntries([]);
+          setPreviewRefreshKey((k) => k + 1);
         }
 
         const assistantMsg: CodeAgentMessage = {
@@ -499,9 +689,34 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         setIsGenerating(false);
         setAgentStatus('');
         setLiveOperations([]);
+
+        // Autonomous Auto-Fix Loop (bounded max 2 retries per manual prompt)
+        if (updatedAnyFile && autoFixEnabled && autoFixAttemptsRef.current < 2) {
+          setTimeout(() => {
+            const errs = consoleEntriesRef.current.filter((e) => e.level === 'error');
+            if (errs.length > 0 && autoFixAttemptsRef.current < 2) {
+              autoFixAttemptsRef.current += 1;
+              const summary = errs.slice(-3).map((e) => e.text).join('\n');
+              runVibeAgent(
+                `Auto-Fix detected runtime console error(s) in preview. Diagnose and fix the root cause:\n${summary}`,
+                { isAutoFix: true },
+              );
+            }
+          }, 1400);
+        }
       }
     },
-    [promptInput, attachedImage, isGenerating, chatMessages, consoleEntries, activeFile, openFileInEditor, handleCloseTab],
+    [
+      promptInput,
+      attachedImage,
+      isGenerating,
+      selectedElement,
+      chatMessages,
+      activeFile,
+      autoFixEnabled,
+      openFileInEditor,
+      handleCloseTab,
+    ],
   );
 
   const handleStopAgent = () => {
@@ -661,25 +876,110 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             <ArrowLeft size={18} />
           </button>
 
-          <div className="flex items-center gap-2 min-w-0">
-            <NextoLogo className="w-9 h-9 shrink-0" brightness={brightness} />
+          <div className="flex items-center gap-2 min-w-0 relative" ref={projectMenuRef}>
+            <NextoLogo className="w-8 h-8 shrink-0" brightness={brightness} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-bold tracking-tight text-white whitespace-nowrap">
                   Nexto Code
                 </span>
-                <span className="hidden md:inline text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-blue-300 border border-slate-700">
-                  IDE
-                </span>
               </div>
-              <input
-                type="text"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                aria-label="Project Name"
-                className="bg-transparent text-[11px] font-mono text-slate-400 hover:text-slate-200 focus:text-white focus:outline-none w-28 sm:w-44 truncate"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  aria-label="Project Name"
+                  className="bg-transparent text-[11px] font-mono text-slate-300 hover:text-white focus:text-white focus:outline-none w-24 sm:w-36 truncate"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowProjectMenu((m) => !m)}
+                  className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                  title="Switch or manage saved projects"
+                >
+                  <ChevronDown size={13} />
+                </button>
+              </div>
             </div>
+
+            {showProjectMenu && (
+              <div className="absolute left-0 top-12 w-72 bg-[#0F172A] border border-slate-700 rounded-xl shadow-2xl py-2 z-[115] text-xs">
+                <div className="px-3.5 pb-1.5 flex items-center justify-between border-b border-slate-800">
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    Saved Projects ({projects.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDuplicateProject}
+                    className="text-[11px] text-blue-400 hover:text-blue-300 flex items-center gap-1"
+                  >
+                    <CopyPlus size={12} />
+                    <span>Duplicate</span>
+                  </button>
+                </div>
+
+                <div className="max-h-52 overflow-y-auto py-1">
+                  {projects.map((p) => {
+                    const isActive = p.id === activeProjectId;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-slate-800/80 ${
+                          isActive ? 'bg-blue-600/15 text-white' : 'text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyProjectToState(p);
+                            setShowProjectMenu(false);
+                          }}
+                          className="flex-1 text-left min-w-0"
+                        >
+                          <div className="font-mono font-medium truncate flex items-center gap-1.5">
+                            {isActive && <Check size={12} className="text-blue-400 shrink-0" />}
+                            <span className="truncate">{p.name}</span>
+                          </div>
+                          <div className="text-[10.5px] text-slate-500 tabular-nums">
+                            {Object.keys(p.files).length} files ·{' '}
+                            {new Date(p.updatedAt).toLocaleDateString()}
+                          </div>
+                        </button>
+                        {projects.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProject(p.id)}
+                            className="p-1 text-slate-500 hover:text-rose-400 rounded"
+                            title="Delete project"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-1 pt-2 border-t border-slate-800 px-3.5 space-y-1">
+                  <p className="text-[10.5px] font-semibold text-slate-400 flex items-center gap-1">
+                    <Plus size={12} />
+                    <span>New Project from Template</span>
+                  </p>
+                  {STARTER_TEMPLATES.map((tpl, idx) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleCreateNewProject(idx)}
+                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-300 flex items-center gap-2 transition-colors"
+                    >
+                      <Layers size={12} className="text-blue-400 shrink-0" />
+                      <span className="truncate">{tpl.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -699,7 +999,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           <button
             type="button"
             onClick={() => setDesktopView('split')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               desktopView === 'split'
                 ? 'bg-blue-600 text-white'
                 : 'text-slate-400 hover:text-white'
@@ -711,7 +1011,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           <button
             type="button"
             onClick={() => setDesktopView('editor')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               desktopView === 'editor'
                 ? 'bg-blue-600 text-white'
                 : 'text-slate-400 hover:text-white'
@@ -723,7 +1023,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           <button
             type="button"
             onClick={() => setDesktopView('preview')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               desktopView === 'preview'
                 ? 'bg-blue-600 text-white'
                 : 'text-slate-400 hover:text-white'
@@ -734,7 +1034,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           </button>
         </div>
 
-        {/* Right Actions: Import, Export ZIP, GitHub */}
+        {/* Right Actions: Import, Export ZIP, Share/Deploy, GitHub */}
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Import Dropdown */}
           <div className="relative" ref={importMenuRef}>
@@ -779,8 +1079,8 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   <span>Import Project Folder</span>
                 </button>
                 <div className="my-1 border-t border-slate-800" />
-                <div className="px-3.5 py-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  Starter Templates
+                <div className="px-3.5 py-1 text-[11px] text-slate-500 font-semibold">
+                  Load Template into Current
                 </div>
                 {STARTER_TEMPLATES.map((tpl) => (
                   <button
@@ -809,7 +1109,18 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             title="Export workspace as ZIP"
           >
             <Download size={13} />
-            <span className="hidden sm:inline">Export ZIP</span>
+            <span className="hidden xl:inline">ZIP</span>
+          </button>
+
+          {/* Publish / Deploy */}
+          <button
+            type="button"
+            onClick={() => setIsPublishModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="Publish shareable preview or deploy"
+          >
+            <Rocket size={13} />
+            <span className="hidden sm:inline">Deploy</span>
           </button>
 
           {/* GitHub Button */}
@@ -829,6 +1140,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
               <img
                 src={activeAccount.avatarUrl}
                 alt={activeAccount.login}
+                referrerPolicy="no-referrer"
                 className="w-4 h-4 rounded object-cover"
               />
             ) : (
@@ -895,21 +1207,36 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             mobileTab === 'chat' ? 'flex' : 'hidden'
           } lg:flex flex-col w-full lg:w-[370px] xl:w-[410px] shrink-0 border-r border-slate-800 bg-[#0F172A] min-h-0`}
         >
-          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <NextoLogo className="w-5 h-5" brightness={brightness} />
-              <span className="text-xs font-semibold text-slate-200">Vibe Coding Agent</span>
+          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <NextoLogo className="w-5 h-5 shrink-0" brightness={brightness} />
+              <span className="text-xs font-semibold text-slate-200 truncate">Vibe Coding Agent</span>
             </div>
-            {chatMessages.length > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setChatMessages([])}
-                className="p-1 text-slate-500 hover:text-slate-200 rounded transition-colors"
-                title="Clear agent conversation"
+                onClick={() => setAutoFixEnabled((v) => !v)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  autoFixEnabled
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+                title="Automatically fix runtime preview errors after AI edits"
               >
-                <Trash2 size={13} />
+                <Wrench size={11} />
+                <span>Auto-Fix {autoFixEnabled ? 'On' : 'Off'}</span>
               </button>
-            )}
+              {chatMessages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setChatMessages([])}
+                  className="p-1 text-slate-500 hover:text-slate-200 rounded transition-colors"
+                  title="Clear agent conversation"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
           </div>
 
           <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3.5 space-y-4">
@@ -929,13 +1256,13 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   <div className="space-y-1 min-w-0">
                     <h3 className="text-sm font-bold text-white">Build anything with Nexto Code</h3>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      Describe a feature, attach a UI screenshot, import a repo from GitHub or ZIP from your phone, and watch Nexto edit files and update the live preview.
+                      Describe features, attach screenshots, click Select on preview elements, install npm packages, or build full-stack virtual APIs.
                     </p>
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <p className="text-[11px] font-semibold text-slate-500">
                     Try a prompt
                   </p>
                   {QUICK_PROMPTS.map((qp, idx) => (
@@ -974,7 +1301,10 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                       <div className="flex flex-wrap gap-1.5">
                         {msg.operations.map((op, i) => {
                           const canOpen =
-                            (op.type === 'create' || op.type === 'update' || op.type === 'read') &&
+                            (op.type === 'create' ||
+                              op.type === 'update' ||
+                              op.type === 'read' ||
+                              op.type === 'install') &&
                             files[op.path] !== undefined;
                           return (
                             <button
@@ -992,9 +1322,11 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                                   ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                                   : op.type === 'update'
                                     ? 'bg-blue-500/10 border-blue-500/30 text-blue-300'
-                                    : op.type === 'delete'
-                                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                                    : op.type === 'install'
+                                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                      : op.type === 'delete'
+                                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                        : 'bg-slate-800 border-slate-700 text-slate-300'
                               }`}
                               title={op.summary || op.path}
                             >
@@ -1062,9 +1394,31 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
           </div>
 
           {/* Chat Input Area */}
-          <div className="p-3 border-t border-slate-800 bg-[#0B0F19]">
+          <div className="p-3 border-t border-slate-800 bg-[#0B0F19] space-y-2">
+            {selectedElement && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-blue-600/15 border border-blue-500/40 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 min-w-0 text-blue-200 font-mono">
+                  <Sparkles size={12} className="text-blue-400 shrink-0" />
+                  <span className="truncate">
+                    Selected: &lt;{selectedElement.tagName}&gt;{' '}
+                    {selectedElement.textContent
+                      ? `"${selectedElement.textContent.slice(0, 32)}"`
+                      : selectedElement.selectorHint}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedElement(null)}
+                  className="text-blue-300 hover:text-white shrink-0"
+                  title="Clear element target"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
             {attachedImage && (
-              <div className="mb-2 relative inline-block">
+              <div className="relative inline-block">
                 <img
                   src={attachedImage}
                   alt="Preview"
@@ -1091,20 +1445,24 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   }
                 }}
                 rows={2}
-                placeholder="Ask Nexto Code to build, refactor, or fix bugs..."
+                placeholder={
+                  selectedElement
+                    ? `Describe how to edit <${selectedElement.tagName}>...`
+                    : 'Ask Nexto Code to build, refactor, or fix bugs...'
+                }
                 className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none resize-none leading-relaxed"
               />
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
                     title="Attach UI screenshot"
                   >
                     <ImagePlus size={15} />
                   </button>
-                  <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
+                  <span className="text-[10px] text-slate-500 font-mono hidden sm:inline truncate">
                     {activeFile ? `Context: ${activeFile}` : `${Object.keys(files).length} files`}
                   </span>
                 </div>
@@ -1113,7 +1471,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   <button
                     type="button"
                     onClick={handleStopAgent}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
                   >
                     <Square size={12} />
                     <span>Stop</span>
@@ -1123,7 +1481,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                     type="button"
                     disabled={!promptInput.trim() && !attachedImage}
                     onClick={() => runVibeAgent()}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
                   >
                     <Send size={12} />
                     <span>Build</span>
@@ -1170,10 +1528,17 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                 baselineFiles={baselineFiles}
                 openTabs={openTabs}
                 activeFile={activeFile}
+                diagnostics={diagnostics}
                 onSelectTab={setActiveFile}
                 onCloseTab={handleCloseTab}
                 onChangeContent={handleChangeContent}
                 onRevertFile={handleRevertFile}
+                onFixDiagnosticWithAI={(diag) => {
+                  setMobileTab('chat');
+                  runVibeAgent(
+                    `Fix this diagnostic in ${diag.file} at line ${diag.line}: ${diag.message}`,
+                  );
+                }}
               />
             </div>
           </div>
@@ -1194,6 +1559,14 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
               files={files}
               refreshKey={previewRefreshKey}
               consoleEntries={consoleEntries}
+              inspectMode={inspectMode}
+              onToggleInspectMode={() => setInspectMode((v) => !v)}
+              onSelectElement={(el) => {
+                setInspectMode(false);
+                setSelectedElement(el);
+                setMobileTab('chat');
+                notify(`Selected <${el.tagName}> to target in Vibe Chat`, 'info');
+              }}
               onAddConsoleEntry={handleAddConsoleEntry}
               onClearConsole={() => setConsoleEntries([])}
               onFixErrorWithAI={(errSummary) => {
@@ -1202,10 +1575,141 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   `Fix this runtime preview error and verify all imports/types are valid:\n${errSummary}`,
                 );
               }}
+              onUpdateWorkspaceFiles={(nextFiles) => setFiles(nextFiles)}
+              onTriggerRefresh={() => setPreviewRefreshKey((k) => k + 1)}
+              onOpenPublishModal={() => setIsPublishModalOpen(true)}
             />
           </div>
         </div>
       </div>
+
+      {/* Share / Publish / Deploy Modal */}
+      {isPublishModalOpen && (
+        <div className="fixed inset-0 z-[130] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#0F172A] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Globe size={16} className="text-blue-400" />
+                <h2 className="text-sm font-bold text-white">Share & Deploy Project</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPublishModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white rounded"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-white">Sandboxed Share Link</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Creates an isolated live preview link for "{projectName}"
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isPublishing}
+                    onClick={handlePublishLive}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {isPublishing ? <Loader2 size={13} className="animate-spin" /> : <Rocket size={13} />}
+                    <span>{publishedUrl ? 'Republish' : 'Publish'}</span>
+                  </button>
+                </div>
+
+                {publishedUrl && (
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={publishedUrl}
+                        className="flex-1 bg-transparent text-slate-200 font-mono text-[11px] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(publishedUrl).catch(() => {});
+                          setCopiedPublishUrl(true);
+                          setTimeout(() => setCopiedPublishUrl(false), 1800);
+                        }}
+                        className="p-1 text-slate-400 hover:text-white"
+                        title="Copy URL"
+                      >
+                        {copiedPublishUrl ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                      </button>
+                    </div>
+                    <a
+                      href={publishedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <ExternalLink size={13} />
+                      <span>Open Live Preview in New Tab</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadStandaloneHtml}
+                  className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
+                >
+                  <div className="font-semibold text-white flex items-center gap-1.5">
+                    <Download size={13} className="text-emerald-400" />
+                    <span>Standalone HTML</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Single offline-ready HTML file
+                  </p>
+                </button>
+
+                {linkedRepo ? (
+                  <a
+                    href={`https://vercel.com/new/clone?repository-url=${encodeURIComponent(linkedRepo.htmlUrl)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors block"
+                  >
+                    <div className="font-semibold text-white flex items-center gap-1.5">
+                      <ExternalLink size={13} className="text-blue-400" />
+                      <span>Deploy to Vercel</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {linkedRepo.owner}/{linkedRepo.repo}
+                    </p>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPublishModalOpen(false);
+                      setGithubModalTab('create');
+                      setIsGitHubModalOpen(true);
+                    }}
+                    className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
+                  >
+                    <div className="font-semibold text-white flex items-center gap-1.5">
+                      <Github size={13} className="text-slate-200" />
+                      <span>Push & Deploy</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Link GitHub repo to deploy
+                    </p>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* GitHub Sync Modal */}
       <GitHubPanelModal

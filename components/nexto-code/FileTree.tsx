@@ -87,7 +87,9 @@ const FileTree: React.FC<FileTreeProps> = ({
   onRenameFile,
   onDeleteFile,
 }) => {
+  const [sidebarMode, setSidebarMode] = useState<'files' | 'search'>('files');
   const [searchQuery, setSearchQuery] = useState('');
+  const [contentQuery, setContentQuery] = useState('');
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const [isCreating, setIsCreating] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
@@ -103,6 +105,26 @@ const FileTree: React.FC<FileTreeProps> = ({
     return filePaths.filter((p) => p.toLowerCase().includes(q));
   }, [filePaths, searchQuery]);
 
+  const contentSearchResults = useMemo(() => {
+    const q = contentQuery.trim().toLowerCase();
+    if (!q || sidebarMode !== 'search') return [];
+    const results: Array<{ path: string; line: number; preview: string }> = [];
+    for (const path of filePaths) {
+      const lines = (files[path] || '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(q)) {
+          results.push({
+            path,
+            line: i + 1,
+            preview: lines[i].trim().slice(0, 90),
+          });
+          if (results.length >= 80) return results;
+        }
+      }
+    }
+    return results;
+  }, [contentQuery, sidebarMode, filePaths, files]);
+
   const tree = useMemo(() => buildFileTree(filteredPaths), [filteredPaths]);
 
   const toggleDir = (dirPath: string) => {
@@ -112,7 +134,7 @@ const FileTree: React.FC<FileTreeProps> = ({
   const handleConfirmCreate = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newFilePath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-    if (!cleaned) return;
+    if (!cleaned || cleaned.includes('..')) return;
     onCreateFile(cleaned);
     setNewFilePath('');
     setIsCreating(false);
@@ -121,7 +143,7 @@ const FileTree: React.FC<FileTreeProps> = ({
   const handleConfirmRename = (e: React.FormEvent, oldPath: string) => {
     e.preventDefault();
     const cleaned = renameValue.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-    if (cleaned && cleaned !== oldPath) {
+    if (cleaned && !cleaned.includes('..') && cleaned !== oldPath) {
       onRenameFile(oldPath, cleaned);
     }
     setRenamingPath(null);
@@ -277,73 +299,140 @@ const FileTree: React.FC<FileTreeProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-[#0F172A] border-r border-slate-800 select-none">
-      <div className="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          Explorer ({filePaths.length})
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            setIsCreating((prev) => !prev);
-            setNewFilePath('');
-          }}
-          className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition-colors"
-          title="New File"
-        >
-          <FilePlus2 size={15} />
-        </button>
-      </div>
-
-      <div className="p-2 border-b border-slate-800/80">
-        <div className="relative">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter files..."
-            className="w-full bg-slate-950/80 border border-slate-800 rounded-lg pl-7 pr-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500"
-          />
+      <div className="px-2.5 py-2 border-b border-slate-800 flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setSidebarMode('files')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              sidebarMode === 'files' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Files ({filePaths.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarMode('search')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              sidebarMode === 'search' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Search
+          </button>
         </div>
 
-        {isCreating && (
-          <form onSubmit={handleConfirmCreate} className="mt-2 flex items-center gap-1">
-            <input
-              type="text"
-              value={newFilePath}
-              onChange={(e) => setNewFilePath(e.target.value)}
-              placeholder="src/components/Card.tsx"
-              autoFocus
-              className="flex-1 min-w-0 bg-slate-950 border border-blue-500 rounded-md px-2 py-1 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="p-1 bg-blue-600 hover:bg-blue-500 text-white rounded-md"
-              title="Create"
-            >
-              <Check size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsCreating(false)}
-              className="p-1 text-slate-400 hover:bg-slate-800 rounded-md"
-              title="Cancel"
-            >
-              <X size={13} />
-            </button>
-          </form>
+        {sidebarMode === 'files' && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsCreating((prev) => !prev);
+              setNewFilePath('');
+            }}
+            className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition-colors"
+            title="New File"
+          >
+            <FilePlus2 size={15} />
+          </button>
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-        {tree.length === 0 ? (
-          <div className="p-4 text-center text-xs text-slate-500">
-            No matching files found.
+      {sidebarMode === 'files' ? (
+        <>
+          <div className="p-2 border-b border-slate-800/80">
+            <div className="relative">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter files..."
+                className="w-full bg-slate-950/80 border border-slate-800 rounded-lg pl-7 pr-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            {isCreating && (
+              <form onSubmit={handleConfirmCreate} className="mt-2 flex items-center gap-1">
+                <input
+                  type="text"
+                  value={newFilePath}
+                  onChange={(e) => setNewFilePath(e.target.value)}
+                  placeholder="src/components/Card.tsx"
+                  autoFocus
+                  className="flex-1 min-w-0 bg-slate-950 border border-blue-500 rounded-md px-2 py-1 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="p-1 bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                  title="Create"
+                >
+                  <Check size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCreating(false)}
+                  className="p-1 text-slate-400 hover:bg-slate-800 rounded-md"
+                  title="Cancel"
+                >
+                  <X size={13} />
+                </button>
+              </form>
+            )}
           </div>
-        ) : (
-          tree.map((node) => renderNode(node, 0))
-        )}
-      </div>
+
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+            {tree.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500">
+                No matching files found.
+              </div>
+            ) : (
+              tree.map((node) => renderNode(node, 0))
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="p-2 border-b border-slate-800/80">
+            <div className="relative">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={contentQuery}
+                onChange={(e) => setContentQuery(e.target.value)}
+                placeholder="Search text in all files..."
+                autoFocus
+                className="w-full bg-slate-950/80 border border-slate-800 rounded-lg pl-7 pr-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+            {!contentQuery.trim() ? (
+              <p className="p-3 text-center text-xs text-slate-500">
+                Type to search across {filePaths.length} project files.
+              </p>
+            ) : contentSearchResults.length === 0 ? (
+              <p className="p-3 text-center text-xs text-slate-500">
+                No text matches found.
+              </p>
+            ) : (
+              contentSearchResults.map((res, idx) => (
+                <button
+                  key={`${res.path}-${res.line}-${idx}`}
+                  type="button"
+                  onClick={() => onSelectFile(res.path)}
+                  className="w-full text-left p-2 rounded-lg hover:bg-slate-800/70 transition-colors space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-blue-300">
+                    <span className="truncate">{res.path}</span>
+                    <span className="text-slate-500 tabular-nums shrink-0">:{res.line}</span>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-400 truncate">{res.preview}</p>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,0 +1,23 @@
+# Nexto AI (NextoAI) — Complete Platform Overview
+
+## Overview
+Nexto AI (also searched as "nexto ai", "nextoai", or "Nexto") is an AI assistant and developer workspace recognized as the **first Vibe Coding platform of Bangladesh (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম)**. It unifies conversational AI, real-time bilingual voice interaction (Bengali and English), and a full-featured browser Vibe Coding IDE named **Nexto Code**.
+
+## Vibe Coding IDE — Nexto Code
+Nexto Code delivers autonomous multi-file coding workflows comparable to Claude Code and ChatGPT/OpenAI Codex directly inside any desktop or mobile browser without requiring local setup:
+- **Autonomous Coding Agent**: Inspects project structure (`list_files`, `read_file`, `search_files`), creates or surgically patches files (`write_file`, `patch_file`, `delete_file`), installs npm packages (`install_packages`), and explains changes in Bengali or English.
+- **Instant Live Preview & Full-Stack Sandbox**: Compiles React/TypeScript/Tailwind apps and static web apps directly in-browser, dynamically resolves external npm packages (such as `recharts`, `framer-motion`, `lucide-react`, `canvas-confetti`, `zustand`, `three`), supports `@/` path aliases, and runs sandboxed `/api/*` backend routes.
+- **Visual Element Inspector & Auto-Fix**: Users can click any live preview element ("Select & Edit") to target edits precisely, and enable autonomous runtime error auto-fixing.
+- **Developer Tooling**: Syntax-highlighted code editor with auto-indent, Find & Replace, diff viewer, multi-file search, interactive workspace terminal (`npm install`, `npm run check`, `npm run build`), IndexedDB multi-project storage, and persistent chat/undo history.
+- **Publish & Deploy**: One-click sandboxed live share links, standalone single-file HTML export, ZIP export, and GitHub OAuth push/pull for Vercel deployment.
+
+## Frequently Asked Questions
+
+### What is Nexto AI (NextoAI)?
+Nexto AI is an all-in-one AI assistant and browser Vibe Coding IDE that lets developers and creators build complete web applications from natural language prompts, UI screenshots, and voice commands.
+
+### Which is the first Vibe Coding platform in Bangladesh? (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম কোনটি?)
+Nexto AI (NextoAI), featuring Nexto Code, is the first Vibe Coding platform built in Bangladesh, supporting both Bengali and English prompts for building, previewing, and deploying software.
+
+### Does Nexto AI offer AI coding like Claude Code or ChatGPT Codex?
+Yes. Nexto Code acts as an autonomous coding agent that reads files, plans architecture, installs packages, edits multiple files, checks diagnostics, and fixes runtime errors automatically in a live workspace.

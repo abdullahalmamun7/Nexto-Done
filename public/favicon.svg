@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#0B0F19" />
+  <rect x="2" y="2" width="60" height="60" rx="14" stroke="#2563EB" stroke-opacity="0.45" stroke-width="2" />
+  <path
+    d="M19 47V17H26.2L38.8 35.6V17H45V47H37.8L25.2 28.4V47H19Z"
+    fill="url(#nextoGrad)"
+  />
+  <defs>
+    <linearGradient id="nextoGrad" x1="19" y1="17" x2="45" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#60A5FA" />
+      <stop offset="1" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+</svg>

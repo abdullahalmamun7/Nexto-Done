@@ -15,6 +15,7 @@ import { DEFAULT_ROBOT_BRIGHTNESS } from '../constants';
 import NextoRobot3D from './NextoRobot3D';
 import NextoLogo from './NextoLogo';
 import ErrorBoundary from './ErrorBoundary';
+import { getClientSeal, withClientSealHeaders } from '../utils/clientSecurity';
 
 interface VoiceAssistantProps {
   isOpen: boolean;
@@ -554,7 +555,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         try {
           const ttsRes = await fetch('/api/voice/tts', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
             credentials: 'include',
             signal: controller.signal,
             body: JSON.stringify({
@@ -679,7 +680,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           const historySnapshot = voiceHistoryRef.current.slice(-10);
           const res = await fetch('/api/chat/stream', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
             credentials: 'include',
             body: JSON.stringify({
               message: text,
@@ -812,7 +813,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             const wavBase64 = encodePcm16WavBase64(chunks, 16000);
             const trRes = await fetch('/api/voice/transcribe', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
               credentials: 'include',
               body: JSON.stringify({
                 audioBase64: wavBase64,
@@ -1168,9 +1169,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       monitorRafRef.current = requestAnimationFrame(monitorOutput);
 
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const sealToken = getClientSeal();
       const wsUrl = `${wsProtocol}//${window.location.host}/api/live?voiceName=${encodeURIComponent(
         voiceNameRef.current,
-      )}&lang=${encodeURIComponent(speechLangRef.current)}`;
+      )}&lang=${encodeURIComponent(speechLangRef.current)}${
+        sealToken ? `&seal=${encodeURIComponent(sealToken)}` : ''
+      }`;
 
       let ws: WebSocket;
       try {

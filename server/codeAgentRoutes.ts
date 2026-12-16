@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { type Express, type Request, type Response } from 'express';
 import {
   type Content,
@@ -7,8 +10,29 @@ import {
   ThinkingLevel,
   Type,
 } from '@google/genai';
+import {
+  createRateLimiter,
+  requireClientAttestation,
+  safeServerError,
+} from './securityMiddleware.js';
 
 const IMAGE_DATA_URL_RE = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/;
+const PUBLISH_ID_RE = /^[a-zA-Z0-9_-]{6,48}$/;
+const PUBLISH_DIR = '/tmp/nexto-published-previews';
+const MAX_MEMORY_PREVIEWS = 80;
+const publishedMemoryStore = new Map<string, { html: string; createdAt: number }>();
+
+const codeAgentRateLimit = createRateLimiter({
+  keyPrefix: 'code-agent',
+  windowMs: 60 * 1000,
+  max: 24,
+});
+
+const publishRateLimit = createRateLimiter({
+  keyPrefix: 'code-publish',
+  windowMs: 5 * 60 * 1000,
+  max: 20,
+});
 
 const CODE_AGENT_SYSTEM_INSTRUCTION = `You are Nexto Code, an elite AI software engineer and vibe-coding agent (similar to Claude Code and Google Antigravity).
 You work directly inside the user's live workspace. You inspect files, plan clean architecture, and write complete, production-ready code.
@@ -16,11 +40,13 @@ You work directly inside the user's live workspace. You inspect files, plan clea
 Capabilities & Rules:
 1. Always inspect relevant project files using \`list_files\`, \`read_file\`, or \`search_files\` before modifying an unfamiliar codebase.
 2. When creating or editing code, write COMPLETE, working, clean code—never leave TODO placeholders, truncated stubs, or mock functions.
-3. For web apps, remember the built-in live preview supports BOTH:
+3. For web apps, the built-in live preview supports:
    - Vanilla HTML + CSS + JS (\`index.html\` + linked CSS/JS files)
-   - React + TypeScript/JSX + Tailwind CSS (\`src/App.tsx\` or \`App.tsx\`, with \`react\`, \`react-dom\`, \`lucide-react\`, and relative imports like \`./components/Foo\` or \`./utils/bar\`).
-   Ensure the entry file (\`src/App.tsx\`, \`App.tsx\`, or \`index.html\`) is valid and renders cleanly without external build steps.
-4. Keep your response concise and helpful: summarize what files you created or updated, any key architecture choices, and reply in the same language the user used (e.g., Bengali or English).
+   - React + TypeScript/JSX + Tailwind CSS (\`src/App.tsx\` or \`App.tsx\`, with relative imports or \`@/\` aliases)
+   - Any npm package via \`install_packages\` + \`package.json\` (e.g., \`recharts\`, \`framer-motion\`, \`canvas-confetti\`, \`zustand\`, \`date-fns\`, \`three\`, \`lucide-react\`). Always call \`install_packages\` when introducing a new external package.
+   - Full-Stack Virtual API routes inside \`api/<resource>.ts\` (exporting async \`GET\`, \`POST\`, \`PATCH\`, \`PUT\`, \`DELETE\` handlers receiving \`{ method, path, query, body, db }\` and returning \`{ status, body }\`), which the browser preview intercepts seamlessly on \`fetch('/api/<resource>')\`.
+   Ensure the entry file (\`src/App.tsx\`, \`App.tsx\`, or \`index.html\`) is valid and renders cleanly.
+4. Keep your response concise and helpful: summarize what files you created or updated, any packages installed, and reply in the same language the user used (e.g., Bengali or English).
 5. You may execute multiple tool calls per step to edit files efficiently. After all edits are complete, provide a concise final summary.`;
 
 const AGENT_TOOLS: FunctionDeclaration[] = [
@@ -131,6 +157,21 @@ const AGENT_TOOLS: FunctionDeclaration[] = [
       required: ['path', 'summary'],
     },
   },
+  {
+    name: 'install_packages',
+    description: 'Add npm packages into package.json dependencies so they load automatically in the preview.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        packages: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Array of npm package names such as ["recharts", "framer-motion"].',
+        },
+      },
+      required: ['packages'],
+    },
+  },
 ];
 
 function sanitizePath(rawPath: string): string | null {
@@ -141,23 +182,71 @@ function sanitizePath(rawPath: string): string | null {
   return parts.join('/');
 }
 
+function savePublishedPreview(id: string, html: string) {
+  if (publishedMemoryStore.size >= MAX_MEMORY_PREVIEWS) {
+    const oldestKey = publishedMemoryStore.keys().next().value;
+    if (oldestKey) publishedMemoryStore.delete(oldestKey);
+  }
+  publishedMemoryStore.set(id, { html, createdAt: Date.now() });
+
+  try {
+    fs.mkdirSync(PUBLISH_DIR, { recursive: true });
+    fs.writeFileSync(path.join(PUBLISH_DIR, `${id}.html`), html, 'utf8');
+  } catch {
+    // memory store already updated
+  }
+}
+
+function loadPublishedPreview(id: string): string | null {
+  const inMem = publishedMemoryStore.get(id);
+  if (inMem) return inMem.html;
+
+  try {
+    const filePath = path.join(PUBLISH_DIR, `${id}.html`);
+    if (fs.existsSync(filePath)) {
+      return fs.readFileSync(filePath, 'utf8');
+    }
+  } catch {
+    // ignore read failures
+  }
+  return null;
+}
+
 export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleGenAI) {
-  app.post('/api/code/agent', async (req: Request, res: Response) => {
+  app.post('/api/code/agent', codeAgentRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const body = req.body as {
       prompt?: string;
       imageBase64?: string;
       files?: Record<string, string>;
       activeFilePath?: string;
       consoleErrors?: string[];
+      selectedElement?: {
+        tagName?: string;
+        selectorHint?: string;
+        textContent?: string;
+        outerHTMLSnippet?: string;
+      };
       history?: Array<{ role: 'user' | 'assistant'; content: string }>;
     };
 
-    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
-    const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64 : undefined;
+    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim().slice(0, 15_000) : '';
+    const rawImage = typeof body?.imageBase64 === 'string' ? body.imageBase64 : undefined;
+    const imageBase64 = rawImage && rawImage.length <= 5_000_000 ? rawImage : undefined;
     const rawFiles = body?.files && typeof body.files === 'object' ? body.files : {};
-    const activeFilePath = typeof body?.activeFilePath === 'string' ? body.activeFilePath : '';
-    const consoleErrors = Array.isArray(body?.consoleErrors) ? body.consoleErrors.slice(-6) : [];
+    const activeFilePath = typeof body?.activeFilePath === 'string' ? body.activeFilePath.slice(0, 260) : '';
+    const consoleErrors = Array.isArray(body?.consoleErrors)
+      ? body.consoleErrors.slice(-6).map((e) => String(e || '').slice(0, 500))
+      : [];
     const history = Array.isArray(body?.history) ? body.history.slice(-10) : [];
+    const selectedElement =
+      body?.selectedElement && typeof body.selectedElement === 'object'
+        ? {
+            tagName: String(body.selectedElement.tagName || '').slice(0, 40),
+            selectorHint: String(body.selectedElement.selectorHint || '').slice(0, 140),
+            textContent: String(body.selectedElement.textContent || '').slice(0, 160),
+            outerHTMLSnippet: String(body.selectedElement.outerHTMLSnippet || '').slice(0, 320),
+          }
+        : null;
 
     if (!prompt && !imageBase64) {
       res.status(400).json({ error: 'Prompt or screenshot is required.' });
@@ -168,15 +257,19 @@ export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleG
     try {
       ai = getAiClient();
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI not configured.' });
+      res.status(500).json({ error: safeServerError(err, 'AI service is not configured.') });
       return;
     }
 
     const workingFiles: Record<string, string> = {};
+    let totalBytes = 0;
     for (const [k, v] of Object.entries(rawFiles)) {
+      if (Object.keys(workingFiles).length >= 120) break;
       const safe = sanitizePath(k);
-      if (safe && typeof v === 'string') {
+      if (safe && typeof v === 'string' && v.length <= 400_000) {
+        if (totalBytes + v.length > 4_000_000) break;
         workingFiles[safe] = v;
+        totalBytes += v.length;
       }
     }
 
@@ -211,6 +304,9 @@ export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleG
     const contextLines = [
       `Workspace files (${Object.keys(workingFiles).length}):\n${fileListSummary}`,
       activeFilePath ? `Currently open file in editor: ${activeFilePath}` : '',
+      selectedElement?.tagName
+        ? `User visually selected this UI element in the live preview to modify:\n- Tag: <${selectedElement.tagName}>\n- Selector: ${selectedElement.selectorHint}\n- Text: "${selectedElement.textContent}"\n- Markup snippet: ${selectedElement.outerHTMLSnippet}`
+        : '',
       consoleErrors.length > 0
         ? `Recent runtime preview console errors:\n${consoleErrors.join('\n')}`
         : '',
@@ -384,6 +480,49 @@ export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleG
               });
               toolResult = { ok: true, path: safe };
             }
+          } else if (call.name === 'install_packages') {
+            const rawList = Array.isArray(args.packages) ? args.packages : [];
+            const validPkgs = rawList
+              .map((p) => String(p || '').trim())
+              .filter((p) => /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i.test(p))
+              .slice(0, 12);
+            let pkgObj: Record<string, any> = {
+              name: 'nexto-code-project',
+              version: '1.0.0',
+              private: true,
+              dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
+            };
+            if (workingFiles['package.json']) {
+              try {
+                pkgObj = JSON.parse(workingFiles['package.json']);
+              } catch {
+                // keep default
+              }
+            }
+            if (!pkgObj.dependencies || typeof pkgObj.dependencies !== 'object') {
+              pkgObj.dependencies = {};
+            }
+            for (const p of validPkgs) {
+              if (!pkgObj.dependencies[p]) {
+                pkgObj.dependencies[p] = 'latest';
+              }
+            }
+            const updatedPkgJson = `${JSON.stringify(pkgObj, null, 2)}\n`;
+            workingFiles['package.json'] = updatedPkgJson;
+            sendEvent({
+              type: 'file_update',
+              path: 'package.json',
+              content: updatedPkgJson,
+            });
+            sendEvent({
+              type: 'operation',
+              operation: {
+                type: 'install',
+                path: 'package.json',
+                summary: `Installed ${validPkgs.join(', ')}`,
+              },
+            });
+            toolResult = { ok: true, installed: validPkgs };
           }
 
           responseParts.push({
@@ -416,14 +555,14 @@ export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleG
       if (!clientClosed) {
         sendEvent({
           type: 'error',
-          error: err instanceof Error ? err.message : 'Coding agent failed.',
+          error: safeServerError(err, 'Coding agent encountered an error. Please try again.'),
         });
         res.end();
       }
     }
   });
 
-  app.post('/api/code/commit-message', async (req: Request, res: Response) => {
+  app.post('/api/code/commit-message', codeAgentRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const changedFiles = Array.isArray(req.body?.changedFiles)
       ? (req.body.changedFiles as Array<{ path: string; status: string }>).slice(0, 40)
       : [];
@@ -452,5 +591,52 @@ export function registerCodeAgentRoutes(app: Express, getAiClient: () => GoogleG
     } catch {
       res.json({ message: 'feat: update project via Nexto Code' });
     }
+  });
+
+  app.post('/api/code/publish', publishRateLimit, requireClientAttestation, (req: Request, res: Response) => {
+    const html = typeof req.body?.html === 'string' ? req.body.html : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title : 'nexto-app';
+    if (!html || html.length > 1_800_000) {
+      res.status(400).json({ error: 'Valid preview HTML bundle (max 1.8MB) is required.' });
+      return;
+    }
+
+    const cleanSlug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 20) || 'app';
+    const rand = crypto.randomBytes(5).toString('hex');
+    const id = `${cleanSlug}-${rand}`;
+
+    savePublishedPreview(id, html);
+    res.json({
+      id,
+      url: `/api/p/${id}`,
+    });
+  });
+
+  app.get('/api/p/:id', (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!PUBLISH_ID_RE.test(id)) {
+      res.status(404).send('Preview not found.');
+      return;
+    }
+    const html = loadPublishedPreview(id);
+    if (!html) {
+      res.status(404).send('Preview expired or not found. Re-publish from Nexto Code.');
+      return;
+    }
+
+    // Strict opaque sandbox isolation so user-generated apps cannot access Nexto's origin/cookies
+    res.setHeader(
+      'Content-Security-Policy',
+      "sandbox allow-scripts allow-forms allow-modals; default-src * data: blob: 'unsafe-inline' 'unsafe-eval';",
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
   });
 }

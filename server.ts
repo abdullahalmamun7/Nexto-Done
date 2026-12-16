@@ -8,7 +8,8 @@ import {
   type LiveServerMessage,
 } from '@google/genai';
 import { SYSTEM_INSTRUCTION } from './constants.js';
-import { createApp, getAiClient, formatErrorMessage } from './server/app.js';
+import { createApp, getAiClient } from './server/app.js';
+import { safeServerError, verifyWebSocketClient } from './server/securityMiddleware.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
@@ -25,10 +26,19 @@ async function startServer() {
   const app = createApp();
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/api/live' });
+  const wss = new WebSocketServer({ server, path: '/api/live', maxPayload: 256 * 1024 });
 
   wss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
+    const sealParam = reqUrl.searchParams.get('seal') || undefined;
+    if (!verifyWebSocketClient(req, sealParam)) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ type: 'error', message: 'Unauthorized origin or session.' }));
+        clientWs.close(1008, 'Unauthorized');
+      }
+      return;
+    }
+
     const requestedVoice = reqUrl.searchParams.get('voiceName') || 'Zephyr';
     const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Zephyr';
     const requestedLang = reqUrl.searchParams.get('lang') === 'en-US' ? 'en-US' : 'bn-BD';
@@ -42,7 +52,7 @@ async function startServer() {
       ai = getLiveAiClient();
     } catch (err) {
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ type: 'error', message: formatErrorMessage(err) }));
+        clientWs.send(JSON.stringify({ type: 'error', message: safeServerError(err, 'Voice service is not configured.') }));
         clientWs.close();
       }
       return;
@@ -213,7 +223,7 @@ async function startServer() {
         clientWs.send(
           JSON.stringify({
             type: 'error',
-            message: formatErrorMessage(err),
+            message: safeServerError(err, 'Failed to establish voice session.'),
           }),
         );
       }

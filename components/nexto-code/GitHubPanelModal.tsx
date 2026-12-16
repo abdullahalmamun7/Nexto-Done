@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { GitHubAccount, GitHubRepo, LinkedGitHubRepo } from '../../types';
 import NextoLogo from '../NextoLogo';
+import { isAllowedOriginStrictly, withClientSealHeaders } from '../../utils/clientSecurity';
 
 interface GitHubPanelModalProps {
   isOpen: boolean;
@@ -115,7 +116,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       if (linkedRepo?.branch) {
         setPushBranch(linkedRepo.branch);
       }
-      fetch('/api/github/config')
+      fetch('/api/github/config', { credentials: 'include', headers: withClientSealHeaders() })
         .then((r) => safeParseJson<GitHubConfigResponse>(r))
         .then((data: GitHubConfigResponse) => {
           setConfig(data);
@@ -141,7 +142,8 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
     setPanelError(null);
     try {
       const res = await fetch('/api/github/repos', {
-        headers: { Authorization: `Bearer ${activeAccount.sessionToken}` },
+        credentials: 'include',
+        headers: withClientSealHeaders({ Authorization: `Bearer ${activeAccount.sessionToken}` }),
       });
       const data = await safeParseJson<{ repos?: GitHubRepo[]; error?: string }>(res);
       if (!res.ok) {
@@ -167,16 +169,15 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleMessage = (event: MessageEvent) => {
-      try {
-        const originHost = new URL(event.origin).hostname.toLowerCase();
-        const isTrustedOrigin =
-          event.origin === window.location.origin ||
-          originHost === 'localhost' ||
-          originHost === '127.0.0.1' ||
-          originHost.endsWith('.run.app') ||
-          originHost.endsWith('.vercel.app');
-        if (!isTrustedOrigin) return;
-      } catch {
+      let configOrigin: string | null = null;
+      if (config?.callbackUrl) {
+        try {
+          configOrigin = new URL(config.callbackUrl).origin;
+        } catch {
+          configOrigin = null;
+        }
+      }
+      if (!event.origin || !isAllowedOriginStrictly(event.origin, configOrigin)) {
         return;
       }
 
@@ -200,7 +201,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [isOpen, onAddAccount, onNotify]);
+  }, [isOpen, config?.callbackUrl, onAddAccount, onNotify]);
 
   const changedFiles = useMemo(() => {
     const list: Array<{ path: string; status: 'added' | 'modified' }> = [];
@@ -233,6 +234,7 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       const origin = encodeURIComponent(window.location.origin);
       const res = await fetch(
         `/api/github/auth/url?origin=${origin}&switchAccount=${switchAccount ? 'true' : 'false'}`,
+        { credentials: 'include', headers: withClientSealHeaders() },
       );
       const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
       if (!res.ok || !data.url) {
@@ -265,7 +267,8 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
     try {
       const res = await fetch('/api/github/pat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ token: patInput.trim() }),
       });
       const data = await safeParseJson<{ account?: GitHubAccount; error?: string }>(res);
@@ -287,13 +290,14 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
     setIsImporting(true);
     setPanelError(null);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers = withClientSealHeaders({ 'Content-Type': 'application/json' });
       if (activeAccount) {
         headers.Authorization = `Bearer ${activeAccount.sessionToken}`;
       }
 
       const res = await fetch('/api/github/import', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           owner: target.owner,
@@ -355,10 +359,11 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
     try {
       const res = await fetch('/api/github/repos', {
         method: 'POST',
-        headers: {
+        credentials: 'include',
+        headers: withClientSealHeaders({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${activeAccount.sessionToken}`,
-        },
+        }),
         body: JSON.stringify({
           name: newRepoName.trim(),
           description: newRepoDesc.trim(),
@@ -388,10 +393,11 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
       if (pushAfterCreate && Object.keys(files).length > 0) {
         const pushRes = await fetch('/api/github/push', {
           method: 'POST',
-          headers: {
+          credentials: 'include',
+          headers: withClientSealHeaders({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${activeAccount.sessionToken}`,
-          },
+          }),
           body: JSON.stringify({
             owner: linked.owner,
             repo: linked.repo,
@@ -427,7 +433,8 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
         : Object.keys(files).slice(0, 15).map((p) => ({ path: p, status: 'updated' }));
       const res = await fetch('/api/code/commit-message', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ changedFiles: payload }),
       });
       const data = await safeParseJson<{ message?: string }>(res);
@@ -462,10 +469,11 @@ const GitHubPanelModal: React.FC<GitHubPanelModalProps> = ({
     try {
       const res = await fetch('/api/github/push', {
         method: 'POST',
-        headers: {
+        credentials: 'include',
+        headers: withClientSealHeaders({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${activeAccount.sessionToken}`,
-        },
+        }),
         body: JSON.stringify({
           owner: linkedRepo.owner,
           repo: linkedRepo.repo,

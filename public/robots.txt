@@ -1,0 +1,40 @@
+User-agent: Googlebot
+Allow: /
+Disallow: /api/auth/
+Disallow: /api/github/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/auth/
+Disallow: /api/github/
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: anthropic-ai
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+User-agent: *
+Allow: /
+Disallow: /api/auth/
+Disallow: /api/github/
+
+Sitemap: https://nexto-done.vercel.app/sitemap.xml

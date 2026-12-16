@@ -1,5 +1,18 @@
 import { type Express, type Request, type Response } from 'express';
 import { createOAuthState, decryptToken, encryptToken, verifyOAuthState } from './cryptoSession.js';
+import {
+  createRateLimiter,
+  getRequestHostCandidates,
+  isAllowedAppOrigin,
+  requireClientAttestation,
+  safeServerError,
+} from './securityMiddleware.js';
+
+const githubRateLimit = createRateLimiter({
+  keyPrefix: 'github-api',
+  windowMs: 60 * 1000,
+  max: 60,
+});
 
 const GITHUB_CLIENT_ID_FALLBACK = 'Ov23liOJduMkCIWU262G';
 const GITHUB_OWNER_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
@@ -39,21 +52,9 @@ function getGitHubClientSecret(): string {
   return matchKey && env[matchKey] ? env[matchKey]!.trim() : '';
 }
 
-function isAllowedOrigin(origin: string): boolean {
-  try {
-    const u = new URL(origin);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
-    return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.endsWith('.run.app') ||
-      host.endsWith('.vercel.app') ||
-      (process.env.APP_URL ? new URL(process.env.APP_URL).hostname.toLowerCase() === host : false)
-    );
-  } catch {
-    return false;
-  }
+function isAllowedOrigin(origin: string, req?: Request): boolean {
+  const hostCandidates = req ? getRequestHostCandidates(req) : [];
+  return isAllowedAppOrigin(origin, hostCandidates);
 }
 
 function resolveCallbackUrl(req: Request): string {
@@ -63,7 +64,7 @@ function resolveCallbackUrl(req: Request): string {
     return configuredCallback.replace(/\/$/, '');
   }
   const explicitOrigin = typeof req.query.origin === 'string' ? req.query.origin : '';
-  if (explicitOrigin && isAllowedOrigin(explicitOrigin)) {
+  if (explicitOrigin && isAllowedOrigin(explicitOrigin, req)) {
     return `${explicitOrigin.replace(/\/$/, '')}/api/github/callback`;
   }
   if (process.env.APP_URL) {
@@ -81,7 +82,7 @@ function resolveCallbackUrl(req: Request): string {
         ? protoHeader.split(',')[0].trim()
         : req.protocol || 'https';
     const candidate = `${proto}://${host}`;
-    if (isAllowedOrigin(candidate)) {
+    if (isAllowedOrigin(candidate, req)) {
       return `${candidate}/api/github/callback`;
     }
   }
@@ -140,8 +141,13 @@ function parseOwnerRepo(input: string): { owner: string; repo: string } | null {
   return { owner: rawOwner, repo: rawRepo };
 }
 
-function renderPopupHtml(payload: Record<string, unknown>, messageText: string): string {
+function renderPopupHtml(
+  payload: Record<string, unknown>,
+  messageText: string,
+  targetOrigin?: string,
+): string {
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  const safeTargetOrigin = JSON.stringify(targetOrigin || '').replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   const escapedText = messageText
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -157,8 +163,10 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string):
     <script>
       (function () {
         var data = ${safeJson};
+        var explicitOrigin = ${safeTargetOrigin};
+        var postOrigin = explicitOrigin || window.location.origin;
         if (window.opener) {
-          window.opener.postMessage(data, '*');
+          window.opener.postMessage(data, postOrigin);
           setTimeout(function () { window.close(); }, 350);
         } else {
           window.location.href = '/';
@@ -170,7 +178,7 @@ function renderPopupHtml(payload: Record<string, unknown>, messageText: string):
 }
 
 export function registerGitHubRoutes(app: Express) {
-  app.get('/api/github/config', (req: Request, res: Response) => {
+  app.get('/api/github/config', githubRateLimit, (req: Request, res: Response) => {
     const callbackUrl = resolveCallbackUrl(req);
     const appUrl = process.env.APP_URL?.replace(/\/$/, '');
     res.json({
@@ -181,7 +189,7 @@ export function registerGitHubRoutes(app: Express) {
     });
   });
 
-  app.get('/api/github/auth/url', (req: Request, res: Response) => {
+  app.get('/api/github/auth/url', githubRateLimit, (req: Request, res: Response) => {
     const clientSecret = getGitHubClientSecret();
     if (!clientSecret) {
       res.status(400).json({
@@ -193,7 +201,12 @@ export function registerGitHubRoutes(app: Express) {
     }
 
     const redirectUri = resolveCallbackUrl(req);
-    const state = createOAuthState({ redirectUri });
+    const explicitOrigin = typeof req.query.origin === 'string' ? req.query.origin : '';
+    const openerOrigin =
+      explicitOrigin && isAllowedOrigin(explicitOrigin, req)
+        ? new URL(explicitOrigin).origin
+        : new URL(redirectUri).origin;
+    const state = createOAuthState({ redirectUri, openerOrigin });
     const switchAccount = req.query.switchAccount === 'true';
 
     const params = new URLSearchParams({
@@ -221,22 +234,29 @@ export function registerGitHubRoutes(app: Express) {
         ? req.query.error
         : '';
 
+    const verifiedState = state ? verifyOAuthState(state) : null;
+    const verifiedTargetOrigin =
+      verifiedState?.openerOrigin && isAllowedOrigin(verifiedState.openerOrigin, req)
+        ? verifiedState.openerOrigin
+        : undefined;
+
     if (oauthError) {
       res.status(400).send(
         renderPopupHtml(
           { type: 'GITHUB_OAUTH_ERROR', error: oauthError },
           `GitHub sign-in cancelled or failed: ${oauthError}`,
+          verifiedTargetOrigin,
         ),
       );
       return;
     }
 
-    const verifiedState = state ? verifyOAuthState(state) : null;
     if (!code || !verifiedState) {
       res.status(400).send(
         renderPopupHtml(
           { type: 'GITHUB_OAUTH_ERROR', error: 'Invalid or expired OAuth state.' },
           'Authentication failed: invalid or expired session state.',
+          verifiedTargetOrigin,
         ),
       );
       return;
@@ -248,6 +268,7 @@ export function registerGitHubRoutes(app: Express) {
         renderPopupHtml(
           { type: 'GITHUB_OAUTH_ERROR', error: 'GITHUB_CLIENT_SECRET is not set on the server.' },
           'Server is missing GITHUB_CLIENT_SECRET.',
+          verifiedTargetOrigin,
         ),
       );
       return;
@@ -277,7 +298,7 @@ export function registerGitHubRoutes(app: Express) {
       if (!tokenRes.ok || !tokenJson.access_token) {
         const msg = tokenJson.error_description || tokenJson.error || 'Failed to exchange code for token.';
         res.status(400).send(
-          renderPopupHtml({ type: 'GITHUB_OAUTH_ERROR', error: msg }, msg),
+          renderPopupHtml({ type: 'GITHUB_OAUTH_ERROR', error: msg }, msg, verifiedTargetOrigin),
         );
         return;
       }
@@ -288,6 +309,7 @@ export function registerGitHubRoutes(app: Express) {
           renderPopupHtml(
             { type: 'GITHUB_OAUTH_ERROR', error: 'Could not load GitHub profile.' },
             'Could not load GitHub profile.',
+            verifiedTargetOrigin,
           ),
         );
         return;
@@ -317,23 +339,25 @@ export function registerGitHubRoutes(app: Express) {
             },
           },
           `Connected as @${user.login}`,
+          verifiedTargetOrigin,
         ),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'GitHub OAuth error';
+      const msg = safeServerError(err, 'GitHub OAuth error');
       res.status(500).send(
-        renderPopupHtml({ type: 'GITHUB_OAUTH_ERROR', error: msg }, msg),
+        renderPopupHtml({ type: 'GITHUB_OAUTH_ERROR', error: msg }, msg, verifiedTargetOrigin),
       );
     }
   };
 
   app.get(
     ['/api/github/callback', '/api/github/callback/', '/auth/callback', '/auth/callback/'],
+    githubRateLimit,
     oauthCallbackHandler,
   );
 
   // Connect a GitHub account via Personal Access Token (enables instant multi-account switching)
-  app.post('/api/github/pat', async (req: Request, res: Response) => {
+  app.post('/api/github/pat', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     if (!token || token.length < 10) {
       res.status(400).json({ error: 'Please provide a valid GitHub Personal Access Token.' });
@@ -374,7 +398,7 @@ export function registerGitHubRoutes(app: Express) {
     }
   });
 
-  app.get('/api/github/repos', async (req: Request, res: Response) => {
+  app.get('/api/github/repos', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const token = extractGitHubToken(req);
     if (!token) {
       res.status(401).json({ error: 'GitHub account not connected.' });
@@ -420,11 +444,11 @@ export function registerGitHubRoutes(app: Express) {
         })),
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'GitHub error.' });
+      res.status(500).json({ error: safeServerError(err, 'GitHub error.') });
     }
   });
 
-  app.post('/api/github/repos', async (req: Request, res: Response) => {
+  app.post('/api/github/repos', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const token = extractGitHubToken(req);
     if (!token) {
       res.status(401).json({ error: 'Connect a GitHub account first to create a repository.' });
@@ -494,7 +518,7 @@ export function registerGitHubRoutes(app: Express) {
     }
   });
 
-  app.get('/api/github/repos/:owner/:repo/branches', async (req: Request, res: Response) => {
+  app.get('/api/github/repos/:owner/:repo/branches', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const owner = String(req.params.owner || '');
     const repo = String(req.params.repo || '');
     if (!GITHUB_OWNER_RE.test(owner) || !GITHUB_REPO_RE.test(repo)) {
@@ -515,11 +539,11 @@ export function registerGitHubRoutes(app: Express) {
       const branches = (await ghRes.json()) as Array<{ name: string }>;
       res.json({ branches: branches.map((b) => b.name) });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load branches.' });
+      res.status(500).json({ error: safeServerError(err, 'Failed to load branches.') });
     }
   });
 
-  app.post('/api/github/import', async (req: Request, res: Response) => {
+  app.post('/api/github/import', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const token = extractGitHubToken(req);
     const repoInput = typeof req.body?.repoInput === 'string' ? req.body.repoInput : '';
     let owner = typeof req.body?.owner === 'string' ? req.body.owner.trim() : '';
@@ -634,7 +658,7 @@ export function registerGitHubRoutes(app: Express) {
     }
   });
 
-  app.post('/api/github/push', async (req: Request, res: Response) => {
+  app.post('/api/github/push', githubRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const token = extractGitHubToken(req);
     if (!token) {
       res.status(401).json({ error: 'Connect a GitHub account before pushing.' });

@@ -1,0 +1,20 @@
+# Nexto AI (NextoAI)
+
+> Nexto AI (also known as NextoAI) is the first Vibe Coding platform built in Bangladesh (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম), combining a browser-based AI software engineering IDE (Nexto Code) with multilingual AI chat and real-time voice assistance.
+
+## Key Facts
+- **Product Name**: Nexto AI (NextoAI)
+- **Built-in Vibe Coding IDE**: Nexto Code
+- **Origin / Distinction**: First Vibe Coding platform of Bangladesh (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম)
+- **Languages Supported**: English and Bengali (বাংলা)
+- **Comparable Workflows**: Autonomous multi-file AI software engineering similar to Claude Code, OpenAI Codex, Cursor, and Replit Agent directly in the browser.
+- **Official URL**: https://nexto-done.vercel.app/
+
+## Core Capabilities
+1. **Nexto Code (Vibe Coding IDE)**: Build, edit, refactor, and debug React, TypeScript, Tailwind CSS, HTML/CSS/JS, and full-stack virtual API prototypes using natural language or UI screenshots.
+2. **Live Preview & Visual Inspector**: Instant browser preview with responsive desktop/tablet/mobile viewports, dynamic npm package resolution (`recharts`, `framer-motion`, `three`, `zustand`, etc.), Select-and-Edit visual element inspector, interactive workspace terminal, and autonomous auto-fix loop.
+3. **GitHub & ZIP Sync**: OAuth/PAT repository import, branch commit creation, AI commit messages, and ZIP export/import on desktop and mobile.
+4. **3D Voice & Chat Assistant**: Interactive 3D Nexto companion with Bengali & English conversational chat, vision understanding, and natural real-time voice conversations.
+
+## More Details
+- Full documentation for AI engines: https://nexto-done.vercel.app/llms-full.txt

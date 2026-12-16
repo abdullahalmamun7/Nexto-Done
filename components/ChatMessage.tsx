@@ -5,6 +5,7 @@ import NextoLogo from './NextoLogo';
 import NextoRobot3D from './NextoRobot3D';
 import UserAvatar from './UserAvatar';
 import TypingIndicator from './TypingIndicator';
+import { isSafeImageDataUrl } from '../utils/clientSecurity';
 
 interface ChatMessageProps {
   message: Message;
@@ -46,7 +47,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         const code = escapeHtml(segment.trim());
         return `<pre class="bg-gray-800 text-white rounded-md p-3 my-2 text-sm font-mono overflow-x-auto"><code>${code}</code></pre>`;
       } else {
-        return segment
+        const escaped = escapeHtml(segment);
+        return escaped
           .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
           .replace(
             /`([^`]+)`/g,
@@ -67,7 +69,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         className="flex justify-end items-start gap-3"
       >
         <div className="bg-blue-500 text-white rounded-xl rounded-br-none p-3 max-w-lg shadow-md flex flex-col gap-2">
-          {message.image && (
+          {isSafeImageDataUrl(message.image) && (
             <img
               src={message.image}
               alt="User uploaded"

@@ -31,9 +31,18 @@ export interface RobotEmote {
 }
 
 export interface CodeAgentOperation {
-  type: 'list' | 'read' | 'search' | 'create' | 'update' | 'delete';
+  type: 'list' | 'read' | 'search' | 'create' | 'update' | 'delete' | 'install';
   path: string;
   summary?: string;
+}
+
+export interface SelectedPreviewElement {
+  tagName: string;
+  id?: string;
+  className?: string;
+  textContent?: string;
+  selectorHint: string;
+  outerHTMLSnippet: string;
 }
 
 export interface CodeAgentMessage {
@@ -83,4 +92,14 @@ export interface ConsoleEntry {
   level: 'log' | 'info' | 'warn' | 'error';
   text: string;
   timestamp: number;
+}
+
+export interface VibeProject {
+  id: string;
+  name: string;
+  files: Record<string, string>;
+  baselineFiles: Record<string, string>;
+  chatMessages: CodeAgentMessage[];
+  linkedRepo: LinkedGitHubRepo | null;
+  updatedAt: number;
 }

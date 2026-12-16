@@ -11,8 +11,16 @@ import type { Message } from '../types.js';
 import { registerGitHubRoutes } from './githubRoutes.js';
 import { registerCodeAgentRoutes } from './codeAgentRoutes.js';
 import { registerNextAuthRoutes } from './nextAuthRoutes.js';
+import {
+  applySecurityHeaders,
+  createRateLimiter,
+  requireClientAttestation,
+  safeServerError,
+} from './securityMiddleware.js';
 
-const IMAGE_DATA_URL_RE = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/;
+const IMAGE_DATA_URL_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+const chatRateLimit = createRateLimiter({ keyPrefix: 'chat-stream', windowMs: 60 * 1000, max: 35 });
+const voiceRateLimit = createRateLimiter({ keyPrefix: 'voice-api', windowMs: 60 * 1000, max: 50 });
 const ALLOWED_TTS_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
 const ALLOWED_AUDIO_MIME_TYPES = new Set([
   'audio/wav',
@@ -79,7 +87,9 @@ export function formatErrorMessage(err: unknown): string {
 
 export function createApp(): Express {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
+  app.disable('x-powered-by');
+  app.use(applySecurityHeaders);
+  app.use(express.json({ limit: '10mb' }));
 
   app.get(['/api', '/api/', '/api/health'], (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
@@ -89,7 +99,7 @@ export function createApp(): Express {
   registerCodeAgentRoutes(app, () => getAiClient());
   registerNextAuthRoutes(app);
 
-  app.post('/api/chat/stream', async (req: Request, res: Response) => {
+  app.post('/api/chat/stream', chatRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const body = req.body as {
       history?: Message[];
       message?: string;
@@ -98,8 +108,9 @@ export function createApp(): Express {
       language?: string;
     };
 
-    const userMessageText = typeof body?.message === 'string' ? body.message : '';
-    const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64 : undefined;
+    const userMessageText = typeof body?.message === 'string' ? body.message.slice(0, 24_000) : '';
+    const rawImage = typeof body?.imageBase64 === 'string' ? body.imageBase64 : undefined;
+    const imageBase64 = rawImage && rawImage.length <= 5_000_000 ? rawImage : undefined;
     const rawHistory = Array.isArray(body?.history) ? body.history : [];
     const voiceMode = Boolean(body?.voiceMode);
     const voiceLang = body?.language === 'bn-BD' ? 'bn-BD' : 'en-US';
@@ -113,7 +124,7 @@ export function createApp(): Express {
     try {
       ai = getAiClient();
     } catch (err) {
-      res.status(500).json({ error: formatErrorMessage(err) });
+      res.status(500).json({ error: safeServerError(err, 'AI service is not configured.') });
       return;
     }
 
@@ -184,13 +195,13 @@ export function createApp(): Express {
     } catch (err) {
       console.error('Gemini streaming chat error:', err);
       if (!clientDisconnected) {
-        res.write(`data: ${JSON.stringify({ error: formatErrorMessage(err) })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: safeServerError(err, 'Could not complete chat response.') })}\n\n`);
         res.end();
       }
     }
   });
 
-  app.post(['/api/voice/tts', '/api/tts'], async (req: Request, res: Response) => {
+  app.post(['/api/voice/tts', '/api/tts'], voiceRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     const requestedVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Zephyr';
     const voiceName = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Zephyr';
@@ -244,18 +255,18 @@ export function createApp(): Express {
       res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
     } catch (err) {
       console.error('Gemini TTS error:', err);
-      res.status(500).json({ error: formatErrorMessage(err) });
+      res.status(500).json({ error: safeServerError(err, 'Speech synthesis failed.') });
     }
   });
 
-  app.post('/api/voice/transcribe', async (req: Request, res: Response) => {
+  app.post('/api/voice/transcribe', voiceRateLimit, requireClientAttestation, async (req: Request, res: Response) => {
     const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
     const rawMimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/wav';
     const mimeType = ALLOWED_AUDIO_MIME_TYPES.has(rawMimeType) ? rawMimeType : 'audio/wav';
     const lang = req.body?.language === 'bn-BD' ? 'bn-BD' : 'en-US';
 
-    if (!audioBase64) {
-      res.status(400).json({ error: 'Audio data is required.' });
+    if (!audioBase64 || audioBase64.length > 6_000_000) {
+      res.status(400).json({ error: 'Valid audio data is required.' });
       return;
     }
 
@@ -284,20 +295,20 @@ export function createApp(): Express {
       res.json({ text: (response.text || '').trim() });
     } catch (err) {
       console.error('Audio transcription error:', err);
-      res.status(500).json({ error: formatErrorMessage(err) });
+      res.status(500).json({ error: safeServerError(err, 'Audio transcription failed.') });
     }
   });
 
   app.use('/api', (req: Request, res: Response) => {
     if (!res.headersSent) {
-      res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl || req.url}` });
+      res.status(404).json({ error: `API route not found: ${req.method}` });
     }
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: unknown) => {
     console.error('Unhandled API server error:', err);
     if (!res.headersSent) {
-      res.status(500).json({ error: formatErrorMessage(err) });
+      res.status(500).json({ error: safeServerError(err, 'An unexpected server error occurred.') });
     }
   });
 

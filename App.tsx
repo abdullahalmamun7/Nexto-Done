@@ -15,6 +15,13 @@ import ProfileMenu from './components/ProfileMenu';
 import ErrorBoundary from './components/ErrorBoundary';
 import { isSafeAvatarUrl } from './components/UserAvatar';
 import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
+import {
+  isAllowedOriginStrictly,
+  isAuthorizedRuntimeHost,
+  sanitizeStoredMessages,
+  setClientSeal,
+  withClientSealHeaders,
+} from './utils/clientSecurity';
 
 const ACCEPTED_PARENT_TOKEN_TYPES = new Set([
   'NEXT_SSO_TOKEN',
@@ -57,28 +64,7 @@ function isInsideIframe(): boolean {
 }
 
 function isAllowedParentOrigin(origin: string, extraOrigin?: string | null): boolean {
-  try {
-    const u = new URL(origin);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    if (origin === window.location.origin) return true;
-    if (extraOrigin) {
-      try {
-        if (u.origin === new URL(extraOrigin).origin) return true;
-      } catch {
-        // ignore invalid extraOrigin
-      }
-    }
-    const host = u.hostname.toLowerCase();
-    return (
-      host === 'next-nexto.vercel.app' ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.endsWith('.vercel.app') ||
-      host.endsWith('.run.app')
-    );
-  } catch {
-    return false;
-  }
+  return isAllowedOriginStrictly(origin, extraOrigin);
 }
 
 function getParentTargetOrigin(
@@ -92,6 +78,13 @@ function getParentTargetOrigin(
   ) {
     return observedParentOrigin;
   }
+  if (extraOrigin && isAllowedParentOrigin(extraOrigin, extraOrigin)) {
+    try {
+      return new URL(extraOrigin).origin;
+    } catch {
+      // ignore invalid extraOrigin
+    }
+  }
   try {
     if (document.referrer) {
       const refOrigin = new URL(document.referrer).origin;
@@ -102,7 +95,7 @@ function getParentTargetOrigin(
   } catch {
     // ignore referrer errors
   }
-  return '*';
+  return 'https://next-nexto.vercel.app';
 }
 
 function parseParentSsoPayload(rawData: unknown): { type: string; token: string } {
@@ -165,7 +158,7 @@ const App: React.FC = () => {
       const saved = localStorage.getItem('nexto_robot_brightness_v2');
       if (saved) {
         const parsed = Number(saved);
-        if (!Number.isNaN(parsed)) return parsed;
+        if (!Number.isNaN(parsed) && parsed >= 40 && parsed <= 160) return parsed;
       }
     } catch {
       // ignore storage errors
@@ -177,13 +170,24 @@ const App: React.FC = () => {
       const saved = localStorage.getItem('nexto_custom_emotes');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter(
+              (item): item is RobotEmote =>
+                Boolean(item) &&
+                typeof item === 'object' &&
+                typeof item.id === 'string' &&
+                typeof item.name === 'string',
+            )
+            .slice(0, 30);
+        }
       }
     } catch {
       // ignore storage errors
     }
     return [];
   });
+  const [isAuthorizedHost] = useState<boolean>(() => isAuthorizedRuntimeHost());
   const [activeEmote, setActiveEmote] = useState<RobotEmote | null>(null);
   const [emoteTriggerId, setEmoteTriggerId] = useState(0);
   const [user, setUser] = useState<NextAccountUser | null>(null);
@@ -258,19 +262,23 @@ const App: React.FC = () => {
       try {
         const res = await fetch('/api/auth/next/session', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
           credentials: 'include',
           body: JSON.stringify({ token: rawToken }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           user?: NextAccountUser;
           sessionToken?: string;
+          clientSeal?: string;
           ssoOrigin?: string;
           error?: string;
         };
 
         if (data.ssoOrigin) {
           ssoOriginRef.current = data.ssoOrigin;
+        }
+        if (data.clientSeal) {
+          setClientSeal(data.clientSeal);
         }
 
         if (!res.ok || !data.user) {
@@ -417,9 +425,13 @@ const App: React.FC = () => {
         const parsed = (await res.json().catch(() => null)) as {
           user?: NextAccountUser | null;
           ssoOrigin?: string;
+          clientSeal?: string;
         } | null;
         if (parsed?.ssoOrigin) {
           ssoOriginRef.current = parsed.ssoOrigin;
+        }
+        if (parsed?.clientSeal) {
+          setClientSeal(parsed.clientSeal);
         }
         return res.ok ? parsed : null;
       })
@@ -465,6 +477,7 @@ const App: React.FC = () => {
             const origin = encodeURIComponent(window.location.origin);
             const urlRes = await fetch(`/api/auth/next/url?origin=${origin}`, {
               credentials: 'include',
+              headers: withClientSealHeaders(),
             });
             const urlData = (await urlRes.json().catch(() => ({}))) as { url?: string };
             if (urlRes.ok && urlData.url) {
@@ -534,6 +547,7 @@ const App: React.FC = () => {
       await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'include',
+        headers: withClientSealHeaders(),
       });
     } catch {
       // ignore
@@ -551,12 +565,16 @@ const App: React.FC = () => {
     try {
       const savedMessages = localStorage.getItem('nexto_chat_history');
       if (savedMessages) {
-        setMessages(JSON.parse(savedMessages));
-      } else {
-        setMessages([
-          { role: 'model', content: "Assalamualaikum, I'm Nexto, an assistant created by Abdullah Al Mamun. How can I help you today?" },
-        ]);
+        const cleanMessages = sanitizeStoredMessages(JSON.parse(savedMessages));
+        if (cleanMessages.length > 0) {
+          setMessages(cleanMessages);
+          setError(null);
+          return;
+        }
       }
+      setMessages([
+        { role: 'model', content: "Assalamualaikum, I'm Nexto, an assistant created by Abdullah Al Mamun. How can I help you today?" },
+      ]);
       setError(null);
     } catch (e) {
       console.error(e);
@@ -648,7 +666,8 @@ const App: React.FC = () => {
     try {
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withClientSealHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify({
           history: historySnapshot,
           message: userInput,
@@ -737,6 +756,32 @@ const App: React.FC = () => {
       setIsLoading(false);
     }
   };
+
+  if (!isAuthorizedHost) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6 font-sans">
+        <div className="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-3 shadow-2xl">
+          <h1 className="text-lg font-bold text-white">Unauthorized Domain</h1>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            This application is protected against unauthorized cloning and can only run from its official domain.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthorizedHost) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6 font-sans">
+        <div className="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-3 shadow-2xl">
+          <h1 className="text-lg font-bold text-white">Unauthorized Domain</h1>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            This application is protected against unauthorized cloning and can only run from its official domain.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-screen bg-[#F9FAFB] text-gray-800 font-sans">
