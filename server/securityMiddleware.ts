@@ -4,7 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { getPurposeKey } from './cryptoSession.js';
 
 const DEFAULT_NEXT_SSO_ORIGIN = 'https://next-nexto.vercel.app';
-const PRIMARY_PROD_HOSTNAME = 'nexto-done.vercel.app';
+const PRIMARY_PROD_HOSTNAME = 'nextoai.vercel.app';
 const CLIENT_SEAL_COOKIE = 'nexto_client_seal';
 const CLIENT_SEAL_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -104,7 +104,7 @@ export function isAuthorizedNextoHost(hostname: string, serverHost?: string): bo
   if (!host) return false;
 
   // Allow exact primary production host and project preview deployments on Vercel
-  if (host === PRIMARY_PROD_HOSTNAME || host.startsWith('nexto-done-') && host.endsWith('.vercel.app')) {
+  if (host === PRIMARY_PROD_HOSTNAME || (host.startsWith('nextoai-') && host.endsWith('.vercel.app'))) {
     return true;
   }
 

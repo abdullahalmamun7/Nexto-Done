@@ -37,4 +37,4 @@ Allow: /
 Disallow: /api/auth/
 Disallow: /api/github/
 
-Sitemap: https://nexto-done.vercel.app/sitemap.xml
+Sitemap: https://nextoai.vercel.app/sitemap.xml

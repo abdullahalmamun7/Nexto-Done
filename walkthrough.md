@@ -109,12 +109,12 @@ Protected `/api/chat/stream`, `/api/voice/*`, `/api/code/*`, `/api/github/*`, an
 | Test Scenario | Hostile `https://evil-clone.vercel.app` framing Nexto or initiating GitHub/Next OAuth callbacks |
 
 #### How It Was Fixed
-Removed `.endsWith('.vercel.app')` wildcards across server and client allowlists in favor of exact host checks (`nexto-done.vercel.app`, `next-nexto.vercel.app`, `VERCEL_URL`, `APP_URL`, and `nexto-done-*` preview prefix), bound OAuth `openerOrigin` inside HMAC-signed state, added strict `CSP frame-ancestors`, and enforced `isAuthorizedRuntimeHost()` in `App.tsx`.
+Removed `.endsWith('.vercel.app')` wildcards across server and client allowlists in favor of exact host checks (`nextoai.vercel.app`, `next-nexto.vercel.app`, `VERCEL_URL`, `APP_URL`, and `nextoai-*` preview prefix), bound OAuth `openerOrigin` inside HMAC-signed state, added strict `CSP frame-ancestors`, and enforced `isAuthorizedRuntimeHost()` in `App.tsx`.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | `https://evil-clone.vercel.app` attempts to iframe `https://nexto-done.vercel.app` | Browser enforces `Content-Security-Policy: frame-ancestors 'self' https://next-nexto.vercel.app` |
+| 1 | `https://evil-clone.vercel.app` attempts to iframe `https://nextoai.vercel.app` | Browser enforces `Content-Security-Policy: frame-ancestors 'self' https://next-nexto.vercel.app` |
 | 2 | Attack site sends `postMessage` or requests `/api/auth/next/session` with forged origin | Rejected by `isAllowedOriginStrictly` / `isSameRequestOrigin` (`403`) |
 | 3 | Cloned client bundle runs on unauthorized domain | Blocked on boot by `isAuthorizedRuntimeHost()` in `App.tsx:737` |
 

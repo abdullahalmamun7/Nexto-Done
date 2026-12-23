@@ -15,7 +15,7 @@ import {
 } from './securityMiddleware.js';
 
 const DEFAULT_NEXT_SSO_URL = 'https://next-nexto.vercel.app';
-const DEFAULT_PRODUCTION_ORIGIN = 'https://nexto-done.vercel.app';
+const DEFAULT_PRODUCTION_ORIGIN = 'https://nextoai.vercel.app';
 
 export interface NextSsoUser {
   uid: string;

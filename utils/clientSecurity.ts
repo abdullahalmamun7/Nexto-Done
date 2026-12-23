@@ -49,8 +49,8 @@ export function isAuthorizedRuntimeHost(): boolean {
   if (typeof window === 'undefined') return true;
   const host = window.location.hostname.toLowerCase();
   if (!host) return false;
-  if (host === 'nexto-done.vercel.app') return true;
-  if (host.startsWith('nexto-done-') && host.endsWith('.vercel.app')) return true;
+  if (host === 'nextoai.vercel.app') return true;
+  if (host.startsWith('nextoai-') && host.endsWith('.vercel.app')) return true;
   if (getConfiguredAllowedHosts().includes(host)) return true;
   if (host === 'localhost' || host === '127.0.0.1') return true;
   if (host.endsWith('.run.app')) return true;
@@ -70,8 +70,8 @@ export function isAllowedOriginStrictly(origin: string, extraOrigin?: string | n
       }
     }
     const host = u.hostname.toLowerCase();
-    if (host === 'next-nexto.vercel.app' || host === 'nexto-done.vercel.app') return true;
-    if (host.startsWith('nexto-done-') && host.endsWith('.vercel.app')) return true;
+    if (host === 'next-nexto.vercel.app' || host === 'nextoai.vercel.app') return true;
+    if (host.startsWith('nextoai-') && host.endsWith('.vercel.app')) return true;
     if (getConfiguredAllowedHosts().includes(host)) return true;
     if (host === 'localhost' || host === '127.0.0.1') return true;
     if (
