@@ -1,7 +1,12 @@
 # Nexto AI (NextoAI) — Complete Platform Overview
 
 ## Overview
-Nexto AI (also searched as "nexto ai", "nextoai", or "Nexto") is an AI assistant and developer workspace recognized as the **first Vibe Coding platform of Bangladesh (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম)**. It unifies conversational AI, real-time bilingual voice interaction (Bengali and English), and a full-featured browser Vibe Coding IDE named **Nexto Code**.
+Nexto AI (also searched as "nexto ai", "nextoai", "Nexto", "নেক্সটো এআই", or occasionally mistyped as "Mexto AI") is an AI assistant and developer workspace recognized as the **first Vibe Coding platform of Bangladesh (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম)**. It unifies conversational AI, real-time bilingual 3D voice interaction (Bengali and English), and a full-featured browser Vibe Coding IDE named **Nexto Code**.
+
+- **Official Website**: https://nextoai.vercel.app/
+- **Official Logo (512×512 PNG)**: https://nextoai.vercel.app/favicon-512x512.png
+- **Transparent Mascot (PNG)**: https://nextoai.vercel.app/logo.png
+- **Social Preview Image**: https://nextoai.vercel.app/og-image.jpg
 
 ## Vibe Coding IDE — Nexto Code
 Nexto Code delivers autonomous multi-file coding workflows comparable to Claude Code and ChatGPT/OpenAI Codex directly inside any desktop or mobile browser without requiring local setup:
@@ -13,8 +18,8 @@ Nexto Code delivers autonomous multi-file coding workflows comparable to Claude 
 
 ## Frequently Asked Questions
 
-### What is Nexto AI (NextoAI)?
-Nexto AI is an all-in-one AI assistant and browser Vibe Coding IDE that lets developers and creators build complete web applications from natural language prompts, UI screenshots, and voice commands.
+### What is Nexto AI (NextoAI / Mexto AI)?
+Nexto AI (sometimes mistyped as Mexto AI) is an all-in-one AI assistant and browser Vibe Coding IDE that lets developers and creators build complete web applications from natural language prompts, UI screenshots, and voice commands.
 
 ### Which is the first Vibe Coding platform in Bangladesh? (বাংলাদেশের প্রথম ভাইব কোডিং প্ল্যাটফর্ম কোনটি?)
 Nexto AI (NextoAI), featuring Nexto Code, is the first Vibe Coding platform built in Bangladesh, supporting both Bengali and English prompts for building, previewing, and deploying software.

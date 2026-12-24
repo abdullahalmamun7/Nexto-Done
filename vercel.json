@@ -54,7 +54,7 @@
       "destination": "/api?path=health"
     },
     {
-      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|favicon\\.svg|og-image\\.jpg|google[a-zA-Z0-9]+\\.html).*)",
+      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|site\\.webmanifest|favicon\\.ico|favicon\\.svg|favicon-[0-9]+x[0-9]+\\.png|apple-touch-icon\\.png|logo\\.png|og-image\\.jpg|nexto-final\\.glb|google[a-zA-Z0-9]+\\.html).*)",
       "destination": "/index.html"
     }
   ]

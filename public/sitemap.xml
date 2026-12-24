@@ -2,14 +2,30 @@
 <urlset
   xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
   xmlns:xhtml="http://www.w3.org/1999/xhtml"
+  xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
 >
   <url>
     <loc>https://nextoai.vercel.app/</loc>
-    <lastmod>2026-12-16</lastmod>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://nextoai.vercel.app/" />
     <xhtml:link rel="alternate" hreflang="bn" href="https://nextoai.vercel.app/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://nextoai.vercel.app/" />
+    <image:image>
+      <image:loc>https://nextoai.vercel.app/og-image.jpg</image:loc>
+      <image:title>Nexto AI (NextoAI) – First Vibe Coding Platform of Bangladesh</image:title>
+      <image:caption>Official banner featuring the Nexto AI 3D robot mascot and Nexto Code Vibe Coding IDE.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://nextoai.vercel.app/favicon-512x512.png</image:loc>
+      <image:title>Nexto AI Official 3D Robot Logo</image:title>
+      <image:caption>Official Nexto AI (NextoAI) 3D robot icon rendered from Nexto Final.glb.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://nextoai.vercel.app/logo.png</image:loc>
+      <image:title>Nexto AI 3D Mascot</image:title>
+      <image:caption>Nexto AI transparent 3D mascot representing Bangladesh's first Vibe Coding platform.</image:caption>
+    </image:image>
   </url>
 </urlset>
