@@ -13,6 +13,7 @@ import NextoCodeIDE from './components/nexto-code/NextoCodeIDE';
 import NextLoginModal, { type NextAccountUser } from './components/NextLoginModal';
 import ProfileMenu from './components/ProfileMenu';
 import ErrorBoundary from './components/ErrorBoundary';
+import VercelIntegrationLanding from './components/VercelIntegrationLanding';
 import { isSafeAvatarUrl } from './components/UserAvatar';
 import { BUILTIN_EMOTES, DEFAULT_ROBOT_BRIGHTNESS } from './constants';
 import {
@@ -151,6 +152,16 @@ const App: React.FC = () => {
   const [isSylhetyAIOpen, setIsSylhetyAIOpen] = useState(false);
   const [isSylhetyAIFullscreen, setIsSylhetyAIFullscreen] = useState(false);
   const [isCodeOpen, setIsCodeOpen] = useState(false);
+  const [vercelLandingRoute, setVercelLandingRoute] = useState<'configure' | 'import' | null>(() => {
+    try {
+      const path = window.location.pathname.replace(/\/+$/, '');
+      if (path === '/vercel/configure') return 'configure';
+      if (path === '/vercel/import') return 'import';
+    } catch {
+      // ignore location errors
+    }
+    return null;
+  });
   const [appVolume, setAppVolume] = useState(100);
   const [selectedVoice, setSelectedVoice] = useState('Zephyr');
   const [robotBrightness, setRobotBrightness] = useState<number>(() => {
@@ -780,6 +791,31 @@ const App: React.FC = () => {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (vercelLandingRoute) {
+    return (
+      <VercelIntegrationLanding
+        mode={vercelLandingRoute}
+        onOpenCodeIDE={() => {
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {
+            // ignore history errors
+          }
+          setVercelLandingRoute(null);
+          setIsCodeOpen(true);
+        }}
+        onGoHome={() => {
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {
+            // ignore history errors
+          }
+          setVercelLandingRoute(null);
+        }}
+      />
     );
   }
 

@@ -1,4 +1,4 @@
-import type { CodeAgentMessage, GitHubAccount, VibeProject } from '../types';
+import type { CodeAgentMessage, GitHubAccount, VercelAccount, VibeProject } from '../types';
 import { STARTER_TEMPLATES } from './starterTemplates';
 
 const DB_NAME = 'nexto_code_ide_v1';
@@ -7,6 +7,7 @@ const STORE_PROJECTS = 'projects';
 const LEGACY_WORKSPACE_KEY = 'nexto_code_workspace_v1';
 const ACTIVE_PROJECT_ID_KEY = 'nexto_code_active_project_id';
 const GITHUB_SESSION_KEY = 'nexto_code_github_session_v1';
+const VERCEL_SESSION_KEY = 'nexto_code_vercel_session_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -97,6 +98,7 @@ export async function loadAllProjects(): Promise<VibeProject[]> {
             : { ...files },
           chatMessages: sanitizeMessages(p.chatMessages),
           linkedRepo: p.linkedRepo || null,
+          linkedVercel: p.linkedVercel || null,
           updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
         } as VibeProject;
       })
@@ -227,6 +229,37 @@ export function saveSessionGitHubAccounts(
 ): void {
   try {
     sessionStorage.setItem(GITHUB_SESSION_KEY, JSON.stringify({ accounts, activeAccountId }));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSessionVercelAccount(): VercelAccount | null {
+  try {
+    const raw = sessionStorage.getItem(VERCEL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as VercelAccount;
+    if (
+      parsed &&
+      typeof parsed.id === 'string' &&
+      typeof parsed.username === 'string' &&
+      typeof parsed.sessionToken === 'string'
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionVercelAccount(account: VercelAccount | null): void {
+  try {
+    if (!account) {
+      sessionStorage.removeItem(VERCEL_SESSION_KEY);
+    } else {
+      sessionStorage.setItem(VERCEL_SESSION_KEY, JSON.stringify(account));
+    }
   } catch {
     // ignore
   }

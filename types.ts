@@ -87,6 +87,82 @@ export interface LinkedGitHubRepo {
   accountLogin?: string;
 }
 
+export interface VercelTeam {
+  id: string;
+  slug: string;
+  name: string;
+  avatar?: string | null;
+}
+
+export interface VercelAccount {
+  id: string;
+  username: string;
+  name: string | null;
+  email?: string | null;
+  avatarUrl?: string | null;
+  authType: 'oauth' | 'pat';
+  teamId?: string | null;
+  configurationId?: string | null;
+  expiresAt?: number | null;
+  sessionToken: string;
+}
+
+export interface VercelProjectSummary {
+  id: string;
+  name: string;
+  framework: string | null;
+  latestUrl?: string | null;
+  productionDomain?: string | null;
+  updatedAt?: number;
+}
+
+export interface VercelDeploymentInfo {
+  id: string;
+  url: string;
+  name: string;
+  state: 'QUEUED' | 'BUILDING' | 'INITIALIZING' | 'READY' | 'ERROR' | 'CANCELED' | string;
+  target: 'production' | 'preview' | string | null;
+  inspectorUrl?: string | null;
+  createdAt?: number;
+  readyAt?: number;
+  aliases?: string[];
+  errorMessage?: string | null;
+}
+
+export interface VercelEnvVar {
+  id: string;
+  key: string;
+  value?: string;
+  type: 'plain' | 'encrypted' | 'secret' | 'sensitive' | string;
+  target: Array<'production' | 'preview' | 'development'>;
+  updatedAt?: number;
+  createdAt?: number;
+}
+
+export interface VercelDomainInfo {
+  name: string;
+  verified: boolean;
+  apexName?: string;
+  redirect?: string | null;
+  verification?: Array<{
+    type: string;
+    domain: string;
+    value: string;
+    reason?: string;
+  }>;
+  misconfigured?: boolean;
+}
+
+export interface LinkedVercelProject {
+  id: string;
+  name: string;
+  teamId?: string | null;
+  productionUrl?: string | null;
+  customDomain?: string | null;
+  lastDeploymentId?: string | null;
+  lastDeployedAt?: number;
+}
+
 export interface ConsoleEntry {
   id: string;
   level: 'log' | 'info' | 'warn' | 'error';
@@ -101,5 +177,6 @@ export interface VibeProject {
   baselineFiles: Record<string, string>;
   chatMessages: CodeAgentMessage[];
   linkedRepo: LinkedGitHubRepo | null;
+  linkedVercel?: LinkedVercelProject | null;
   updatedAt: number;
 }

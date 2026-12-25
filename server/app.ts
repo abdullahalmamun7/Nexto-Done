@@ -9,6 +9,7 @@ import {
 import { SYSTEM_INSTRUCTION } from '../constants.js';
 import type { Message } from '../types.js';
 import { registerGitHubRoutes } from './githubRoutes.js';
+import { registerVercelRoutes } from './vercelRoutes.js';
 import { registerCodeAgentRoutes } from './codeAgentRoutes.js';
 import { registerNextAuthRoutes } from './nextAuthRoutes.js';
 import {
@@ -89,13 +90,23 @@ export function createApp(): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(applySecurityHeaders);
-  app.use(express.json({ limit: '10mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req, _res, buf) => {
+        if (req.url && req.url.startsWith('/api/vercel/webhook')) {
+          (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+        }
+      },
+    }),
+  );
 
   app.get(['/api', '/api/', '/api/health'], (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
   registerGitHubRoutes(app);
+  registerVercelRoutes(app);
   registerCodeAgentRoutes(app, () => getAiClient());
   registerNextAuthRoutes(app);
 

@@ -39,7 +39,9 @@ import type {
   ConsoleEntry,
   GitHubAccount,
   LinkedGitHubRepo,
+  LinkedVercelProject,
   SelectedPreviewElement,
+  VercelAccount,
   VibeProject,
 } from '../../types';
 import { STARTER_TEMPLATES } from '../../utils/starterTemplates';
@@ -54,14 +56,17 @@ import {
   getSavedActiveProjectId,
   loadAllProjects,
   loadSessionGitHubAccounts,
+  loadSessionVercelAccount,
   saveProject,
   saveSessionGitHubAccounts,
+  saveSessionVercelAccount,
   setSavedActiveProjectId,
 } from '../../utils/ideStorage';
 import FileTree from './FileTree';
 import CodeEditorPane from './CodeEditorPane';
 import LivePreviewPane from './LivePreviewPane';
 import GitHubPanelModal from './GitHubPanelModal';
+import VercelPanelModal from './VercelPanelModal';
 import { withClientSealHeaders } from '../../utils/clientSecurity';
 
 interface NextoCodeIDEProps {
@@ -98,6 +103,7 @@ function getDefaultEntryFile(files: Record<string, string>): string | null {
 const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness }) => {
   const initialProject = useMemo(() => createDefaultProject(0), []);
   const initialGitHubSession = useMemo(() => loadSessionGitHubAccounts(), []);
+  const initialVercelAccount = useMemo(() => loadSessionVercelAccount(), []);
 
   // Multi-project state
   const [projects, setProjects] = useState<VibeProject[]>([initialProject]);
@@ -151,6 +157,12 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
   const [isGitHubModalOpen, setIsGitHubModalOpen] = useState<boolean>(false);
   const [githubModalTab, setGithubModalTab] = useState<'import' | 'create' | 'push'>('import');
 
+  // Vercel Integration state (sealed AES-256-GCM session token stored in sessionStorage)
+  const [vercelAccount, setVercelAccount] = useState<VercelAccount | null>(initialVercelAccount);
+  const [linkedVercel, setLinkedVercel] = useState<LinkedVercelProject | null>(null);
+  const [isVercelModalOpen, setIsVercelModalOpen] = useState<boolean>(false);
+  const [vercelModalTab, setVercelModalTab] = useState<'deploy' | 'env' | 'domains' | 'account'>('deploy');
+
   // Share / Publish modal state
   const [isPublishModalOpen, setIsPublishModalOpen] = useState<boolean>(false);
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
@@ -187,6 +199,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
     setBaselineFiles(project.baselineFiles);
     setChatMessages(project.chatMessages);
     setLinkedRepo(project.linkedRepo);
+    setLinkedVercel(project.linkedVercel || null);
     const entry = getDefaultEntryFile(project.files);
     setOpenTabs(entry ? [entry] : []);
     setActiveFile(entry);
@@ -221,6 +234,11 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
     saveSessionGitHubAccounts(githubAccounts, activeAccountId);
   }, [githubAccounts, activeAccountId]);
 
+  // Persist sealed Vercel session bundle in sessionStorage
+  useEffect(() => {
+    saveSessionVercelAccount(vercelAccount);
+  }, [vercelAccount]);
+
   useEffect(() => {
     filesRef.current = files;
   }, [files]);
@@ -240,6 +258,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         baselineFiles,
         chatMessages: chatMessages.slice(-60),
         linkedRepo,
+        linkedVercel,
         updatedAt: Date.now(),
       };
       setProjects((prev) => {
@@ -252,7 +271,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
       saveProject(updatedProject);
     }, 250);
     return () => clearTimeout(timer);
-  }, [storageReady, activeProjectId, projectName, files, baselineFiles, chatMessages, linkedRepo]);
+  }, [storageReady, activeProjectId, projectName, files, baselineFiles, chatMessages, linkedRepo, linkedVercel]);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -1112,6 +1131,28 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             <span className="hidden xl:inline">ZIP</span>
           </button>
 
+          {/* Vercel Integration Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setVercelModalTab('deploy');
+              setIsVercelModalOpen(true);
+            }}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              vercelAccount
+                ? 'bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-100'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-white'
+            }`}
+            title="Host on Vercel, check subdomain, manage env vars & domains"
+          >
+            <svg viewBox="0 0 76 65" fill="currentColor" className="w-3 h-3" aria-hidden="true">
+              <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
+            </svg>
+            <span className="hidden sm:inline">
+              {linkedVercel ? linkedVercel.name : 'Vercel'}
+            </span>
+          </button>
+
           {/* Publish / Deploy */}
           <button
             type="button"
@@ -1671,40 +1712,27 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
                   </p>
                 </button>
 
-                {linkedRepo ? (
-                  <a
-                    href={`https://vercel.com/new/clone?repository-url=${encodeURIComponent(linkedRepo.htmlUrl)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors block"
-                  >
-                    <div className="font-semibold text-white flex items-center gap-1.5">
-                      <ExternalLink size={13} className="text-blue-400" />
-                      <span>Deploy to Vercel</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 truncate">
-                      {linkedRepo.owner}/{linkedRepo.repo}
-                    </p>
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsPublishModalOpen(false);
-                      setGithubModalTab('create');
-                      setIsGitHubModalOpen(true);
-                    }}
-                    className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
-                  >
-                    <div className="font-semibold text-white flex items-center gap-1.5">
-                      <Github size={13} className="text-slate-200" />
-                      <span>Push & Deploy</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400">
-                      Link GitHub repo to deploy
-                    </p>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPublishModalOpen(false);
+                    setVercelModalTab('deploy');
+                    setIsVercelModalOpen(true);
+                  }}
+                  className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
+                >
+                  <div className="font-semibold text-white flex items-center gap-1.5">
+                    <svg viewBox="0 0 76 65" fill="currentColor" className="w-3 h-3 text-white" aria-hidden="true">
+                      <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
+                    </svg>
+                    <span>Host on Vercel</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {linkedVercel
+                      ? `${linkedVercel.name}.vercel.app`
+                      : 'Subdomain check, env vars & domains'}
+                  </p>
+                </button>
               </div>
             </div>
           </div>
@@ -1731,6 +1759,20 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         onPushSuccess={(pushedFiles) => {
           setBaselineFiles({ ...pushedFiles });
         }}
+        onNotify={notify}
+      />
+
+      {/* Vercel Hosting, Subdomain Checker, Env Vars & Domains Modal */}
+      <VercelPanelModal
+        isOpen={isVercelModalOpen}
+        initialTab={vercelModalTab}
+        onClose={() => setIsVercelModalOpen(false)}
+        account={vercelAccount}
+        onSetAccount={setVercelAccount}
+        linkedVercel={linkedVercel}
+        onLinkVercel={setLinkedVercel}
+        workspaceName={projectName}
+        files={files}
         onNotify={notify}
       />
     </div>

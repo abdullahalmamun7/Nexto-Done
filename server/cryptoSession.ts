@@ -136,3 +136,81 @@ export function verifyOAuthState(
     return null;
   }
 }
+
+export function encryptPurposeToken(purpose: string, plainText: string): string {
+  const key = getPurposeKey(purpose);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([iv, authTag, encrypted]).toString('base64url');
+}
+
+export function decryptPurposeToken(purpose: string, sealedToken: string): string | null {
+  try {
+    const raw = Buffer.from(sealedToken, 'base64url');
+    if (raw.length < 29) return null;
+    const iv = raw.subarray(0, 12);
+    const authTag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const key = getPurposeKey(purpose);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function createPurposeOAuthState(
+  purpose: string,
+  payload: { redirectUri: string; openerOrigin?: string },
+): string {
+  const data = Buffer.from(
+    JSON.stringify({
+      redirectUri: payload.redirectUri,
+      ...(payload.openerOrigin ? { openerOrigin: payload.openerOrigin } : {}),
+      nonce: crypto.randomBytes(16).toString('hex'),
+      ts: Date.now(),
+    }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPurposeKey(purpose))
+    .update(data)
+    .digest('base64url');
+  return `${data}.${sig}`;
+}
+
+export function verifyPurposeOAuthState(
+  purpose: string,
+  state: string,
+): { redirectUri: string; openerOrigin?: string } | null {
+  try {
+    const parts = state.split('.');
+    if (parts.length !== 2) return null;
+    const [data, sig] = parts;
+    const key = getPurposeKey(purpose);
+    const expectedSig = crypto.createHmac('sha256', key).update(data).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    const decoded = Buffer.from(data, 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded) as {
+      redirectUri?: string;
+      openerOrigin?: string;
+      ts?: number;
+    };
+    if (!parsed.redirectUri) return null;
+    if (!parsed.ts || Date.now() - parsed.ts > 30 * 60 * 1000) return null;
+    return {
+      redirectUri: parsed.redirectUri,
+      ...(typeof parsed.openerOrigin === 'string' ? { openerOrigin: parsed.openerOrigin } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
