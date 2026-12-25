@@ -376,12 +376,19 @@ export function registerVercelRoutes(app: Express) {
     const clientSecret = getVercelClientSecret();
     const slug = getVercelIntegrationSlug();
     const customBaseDomain = getCustomBaseDomain();
+    const isMarketplaceIntegration = clientId.startsWith('oac_');
 
     res.json({
       clientId,
       slug,
-      oauthReady: Boolean(clientId && clientSecret),
-      oauthMode: slug ? 'integration' : clientId && clientSecret ? 'oauth' : 'none',
+      isMarketplaceIntegration,
+      needsSlug: Boolean(isMarketplaceIntegration && !slug),
+      oauthReady: Boolean(clientId && clientSecret && (!isMarketplaceIntegration || slug)),
+      oauthMode: slug
+        ? 'integration'
+        : clientId && clientSecret && !isMarketplaceIntegration
+          ? 'oauth'
+          : 'needs_slug',
       callbackUrl,
       webhookUrl: `${base}/api/vercel/webhook`,
       configureUrl: `${base}/vercel/configure`,
@@ -393,13 +400,29 @@ export function registerVercelRoutes(app: Express) {
   app.get('/api/vercel/auth/url', vercelRateLimit, (req: Request, res: Response) => {
     const clientId = getVercelClientId();
     const clientSecret = getVercelClientSecret();
-    const slug = getVercelIntegrationSlug();
+    const envSlug = getVercelIntegrationSlug();
+    const rawQuerySlug = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+    const validQuerySlug = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(rawQuerySlug)
+      ? rawQuerySlug
+      : '';
+    const slug = envSlug || validQuerySlug;
+    const isMarketplaceIntegration = clientId.startsWith('oac_');
 
     if (!clientId || !clientSecret) {
       res.status(400).json({
         error: 'VERCEL_OAUTH_NOT_CONFIGURED',
         message:
-          'Vercel OAuth is not configured on this server yet. Please add VERCEL_CLIENT_ID and VERCEL_CLIENT_SECRET in your server Environment Variables.',
+          'Add VERCEL_CLIENT_ID and VERCEL_CLIENT_SECRET in your server Environment Variables first.',
+      });
+      return;
+    }
+
+    if (isMarketplaceIntegration && !slug) {
+      res.status(400).json({
+        error: 'VERCEL_SLUG_REQUIRED',
+        needsSlug: true,
+        message:
+          'Your Vercel Client ID is an Integration Console app (oac_...). Enter its URL Slug below (from vercel.com/integrations/<slug>) or set VERCEL_INTEGRATION_SLUG in Environment Variables.',
       });
       return;
     }
@@ -416,8 +439,8 @@ export function registerVercelRoutes(app: Express) {
       openerOrigin,
     });
 
-    // If VERCEL_INTEGRATION_SLUG is set, use the Marketplace Integration install flow.
-    // Otherwise use Vercel's standard OAuth 2.0 authorize endpoint directly with client_id.
+    // Marketplace Integrations (oac_... or slug provided) MUST use /integrations/<slug>/new
+    // to avoid Vercel's "App Not Available" error on /oauth/authorize.
     const authUrl = slug
       ? `https://vercel.com/integrations/${encodeURIComponent(slug)}/new?state=${encodeURIComponent(state)}`
       : `https://vercel.com/oauth/authorize?${new URLSearchParams({
@@ -427,7 +450,7 @@ export function registerVercelRoutes(app: Express) {
           state,
         }).toString()}`;
 
-    res.json({ url: authUrl, redirectUri, mode: slug ? 'integration' : 'oauth' });
+    res.json({ url: authUrl, redirectUri, mode: slug ? 'integration' : 'oauth', slug });
   });
 
   const oauthCallbackHandler = async (req: Request, res: Response) => {

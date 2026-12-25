@@ -54,8 +54,10 @@ interface VercelPanelModalProps {
 interface VercelConfigResponse {
   clientId: string;
   slug: string;
+  isMarketplaceIntegration?: boolean;
+  needsSlug?: boolean;
   oauthReady: boolean;
-  oauthMode?: 'integration' | 'oauth' | 'none';
+  oauthMode?: 'integration' | 'oauth' | 'needs_slug' | 'none';
   callbackUrl: string;
   webhookUrl: string;
   configureUrl: string;
@@ -126,6 +128,14 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
   const [showPatBox, setShowPatBox] = useState(false);
   const [patInput, setPatInput] = useState('');
   const [patTeamInput, setPatTeamInput] = useState('');
+  const [slugInput, setSlugInput] = useState(() => {
+    try {
+      return localStorage.getItem('nexto_vercel_slug_hint') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showSlugPrompt, setShowSlugPrompt] = useState(false);
   const popupRef = useRef<Window | null>(null);
 
   // Teams & Projects
@@ -416,15 +426,32 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
 
   const handleOAuthConnect = async () => {
     setPanelError(null);
+    const trimmedSlug = slugInput.trim().toLowerCase();
+    if (trimmedSlug) {
+      try {
+        localStorage.setItem('nexto_vercel_slug_hint', trimmedSlug);
+      } catch {
+        // ignore storage errors
+      }
+    }
     setIsConnectingAuth(true);
     try {
-      const origin = encodeURIComponent(window.location.origin);
-      const res = await fetch(`/api/vercel/auth/url?origin=${origin}`, {
+      const qs = new URLSearchParams({ origin: window.location.origin });
+      if (trimmedSlug) qs.set('slug', trimmedSlug);
+      const res = await fetch(`/api/vercel/auth/url?${qs.toString()}`, {
         credentials: 'include',
         headers: withClientSealHeaders(),
       });
-      const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
+      const data = await safeParseJson<{
+        url?: string;
+        message?: string;
+        error?: string;
+        needsSlug?: boolean;
+      }>(res);
       if (!res.ok || !data.url) {
+        if (data.needsSlug) {
+          setShowSlugPrompt(true);
+        }
         throw new Error(data.message || data.error || 'Could not start Vercel connection.');
       }
       const popup = window.open(data.url, 'nexto_vercel_oauth', 'width=640,height=740');
@@ -832,6 +859,34 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
                     <span>Connect Vercel</span>
                   </button>
                 </div>
+
+                {(config?.needsSlug || showSlugPrompt) && (
+                  <div className="p-3 rounded-xl bg-slate-950 border border-blue-500/30 space-y-1.5">
+                    <label className="block text-[11px] font-medium text-slate-300">
+                      Integration URL Slug
+                    </label>
+                    <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg px-2.5 focus-within:border-blue-400">
+                      <span className="text-slate-500 font-mono text-[10px] shrink-0">
+                        vercel.com/integrations/
+                      </span>
+                      <input
+                        type="text"
+                        value={slugInput}
+                        onChange={(e) =>
+                          setSlugInput(
+                            e.target.value
+                              .toLowerCase()
+                              .replace(/^https?:\/\/vercel\.com\/integrations\//i, '')
+                              .split('/')[0]
+                              .replace(/[^a-z0-9-]/g, ''),
+                          )
+                        }
+                        placeholder="nexto-ai"
+                        className="flex-1 bg-transparent py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none min-w-0"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {/* Inline Subdomain Availability Checker */}
                 <div className="pt-3 border-t border-slate-800/80 space-y-2">
