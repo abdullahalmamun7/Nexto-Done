@@ -45,12 +45,17 @@ interface VercelPanelModalProps {
   workspaceName: string;
   files: Record<string, string>;
   onNotify: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  isPublishingPreview?: boolean;
+  publishedPreviewUrl?: string | null;
+  onPublishPreview?: () => void;
+  onDownloadHtml?: () => void;
 }
 
 interface VercelConfigResponse {
   clientId: string;
   slug: string;
   oauthReady: boolean;
+  oauthMode?: 'integration' | 'oauth' | 'none';
   callbackUrl: string;
   webhookUrl: string;
   configureUrl: string;
@@ -107,6 +112,10 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
   workspaceName,
   files,
   onNotify,
+  isPublishingPreview = false,
+  publishedPreviewUrl = null,
+  onPublishPreview,
+  onDownloadHtml,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
   const [config, setConfig] = useState<VercelConfigResponse | null>(null);
@@ -416,8 +425,7 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
       });
       const data = await safeParseJson<{ url?: string; message?: string; error?: string }>(res);
       if (!res.ok || !data.url) {
-        setShowPatBox(true);
-        throw new Error(data.message || data.error || 'Vercel OAuth is not configured yet.');
+        throw new Error(data.message || data.error || 'Could not start Vercel connection.');
       }
       const popup = window.open(data.url, 'nexto_vercel_oauth', 'width=640,height=740');
       if (!popup) {
@@ -719,13 +727,13 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-[#0F172A]">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-white text-black flex items-center justify-center">
-              <VercelTriangle className="w-3.5 h-3.5" />
+            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+              <Rocket size={14} />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white leading-tight">Vercel Deploy & Hosting</h2>
+              <h2 className="text-sm font-bold text-white leading-tight">Deploy Project</h2>
               <p className="text-[11px] text-slate-400">
-                Subdomain checker, one-click deploy, env vars &amp; custom domains
+                {workspaceName}
               </p>
             </div>
           </div>
@@ -741,10 +749,10 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
 
         {/* Navigation tabs when connected */}
         {account && (
-          <div className="px-5 pt-2.5 border-b border-slate-800 bg-[#0F172A]/60 flex items-center gap-1 overflow-x-auto">
+          <div className="px-5 pt-2 border-b border-slate-800 bg-[#0F172A]/60 flex items-center gap-1 overflow-x-auto">
             {(
               [
-                { id: 'deploy', label: 'Deploy & Subdomain', icon: Rocket },
+                { id: 'deploy', label: 'Deploy', icon: Rocket },
                 { id: 'env', label: 'Env Vars', icon: KeyRound },
                 { id: 'domains', label: 'Domains', icon: Globe },
                 { id: 'account', label: 'Account', icon: Layers },
@@ -762,7 +770,7 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
                   }}
                   className={`px-3 py-2 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'border-sky-400 text-white'
+                      ? 'border-blue-400 text-white'
                       : 'border-transparent text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -794,137 +802,189 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
           )}
 
           {!account ? (
-            /* Connect Screen */
+            /* Clean Unified Deploy Screen (Google AI Studio / Antigravity style) */
             <div className="space-y-4">
+              {/* Primary Option: Deploy with Vercel */}
               <div className="p-5 rounded-2xl bg-[#0F172A] border border-slate-800 space-y-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-white text-black flex items-center justify-center shrink-0">
-                    <VercelTriangle className="w-5 h-5" />
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-white text-black flex items-center justify-center shrink-0">
+                      <VercelTriangle className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Host on Vercel</h3>
+                      <p className="text-[11px] text-slate-400">
+                        Custom subdomain, env vars &amp; live deploys
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-bold text-white">Connect your Vercel account</h3>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Deploy directly from Nexto Code, check whether your <span className="font-mono text-slate-200">.vercel.app</span> subdomain is available, change API keys &amp; environment variables, and connect custom domains without leaving this editor.
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={isConnectingAuth}
+                    onClick={handleOAuthConnect}
+                    className="py-2 px-4 rounded-xl bg-white hover:bg-slate-200 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {isConnectingAuth ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <VercelTriangle className="w-3 h-3" />
+                    )}
+                    <span>Connect Vercel</span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isConnectingAuth}
-                  onClick={handleOAuthConnect}
-                  className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-200 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
-                >
-                  {isConnectingAuth ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <VercelTriangle className="w-3.5 h-3.5" />
+                {/* Inline Subdomain Availability Checker */}
+                <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                  <div className="flex gap-2">
+                    <div className="flex-1 flex items-center bg-slate-950 border border-slate-700/80 rounded-lg px-2.5 focus-within:border-blue-500">
+                      <input
+                        type="text"
+                        value={projectSlug}
+                        onChange={(e) => {
+                          setProjectSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'));
+                          setSubdomainCheck(null);
+                        }}
+                        placeholder="your-app-name"
+                        className="flex-1 bg-transparent py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none"
+                      />
+                      <span className="text-slate-500 font-mono text-[11px]">.vercel.app</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCheckingSubdomain}
+                      onClick={handleCheckSubdomain}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {isCheckingSubdomain ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                      <span>Check</span>
+                    </button>
+                  </div>
+                  {subdomainCheck && (
+                    <p
+                      className={`text-[11px] flex items-center gap-1.5 ${
+                        subdomainCheck.status === 'available' || subdomainCheck.status === 'owned'
+                          ? 'text-emerald-300'
+                          : subdomainCheck.status === 'taken' || subdomainCheck.status === 'invalid'
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {subdomainCheck.status === 'available' || subdomainCheck.status === 'owned' ? (
+                        <CheckCircle2 size={12} className="shrink-0" />
+                      ) : (
+                        <AlertCircle size={12} className="shrink-0" />
+                      )}
+                      <span>{subdomainCheck.message}</span>
+                    </p>
                   )}
-                  <span>Connect with Vercel (OAuth)</span>
-                </button>
+                </div>
 
-                {config && !config.oauthReady && (
-                  <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
-                    OAuth credentials are not set on this server yet. Add <span className="font-mono">VERCEL_CLIENT_ID</span>, <span className="font-mono">VERCEL_CLIENT_SECRET</span>, and <span className="font-mono">VERCEL_INTEGRATION_SLUG</span> in Vercel Environment Variables—or connect right now with a Personal Access Token below.
-                  </p>
-                )}
-
-                <div className="border-t border-slate-800 pt-3">
+                {/* Subtle optional access token button */}
+                <div className="pt-1 flex flex-col items-end">
                   <button
                     type="button"
                     onClick={() => setShowPatBox((v) => !v)}
-                    className="w-full flex items-center justify-between text-[11px] font-semibold text-slate-300 hover:text-white"
+                    className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2 flex items-center gap-1 transition-colors"
                   >
-                    <span className="flex items-center gap-1.5">
-                      <KeyRound size={13} className="text-sky-400" />
-                      Connect using a Vercel Personal Access Token
-                    </span>
-                    {showPatBox ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    <KeyRound size={11} />
+                    <span>{showPatBox ? 'Hide access token' : 'Use access token (optional)'}</span>
                   </button>
 
                   {showPatBox && (
-                    <form onSubmit={handlePatConnect} className="mt-3 space-y-2.5">
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
-                          Access Token (encrypted server-side for this tab session only)
-                        </label>
-                        <input
-                          type="password"
-                          value={patInput}
-                          onChange={(e) => setPatInput(e.target.value)}
-                          placeholder="Paste your Vercel token (Settings → Tokens)"
-                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 font-mono text-[11px] focus:outline-none focus:border-sky-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
-                          Team ID (optional — leave blank for Personal account)
-                        </label>
+                    <form onSubmit={handlePatConnect} className="w-full mt-3 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                      <input
+                        type="password"
+                        value={patInput}
+                        onChange={(e) => setPatInput(e.target.value)}
+                        placeholder="Vercel access token"
+                        className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 font-mono text-[11px] focus:outline-none focus:border-blue-500"
+                      />
+                      <div className="flex gap-2">
                         <input
                           type="text"
                           value={patTeamInput}
                           onChange={(e) => setPatTeamInput(e.target.value)}
-                          placeholder="team_..."
-                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 font-mono text-[11px] focus:outline-none focus:border-sky-400"
+                          placeholder="Team ID (optional)"
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 font-mono text-[11px] focus:outline-none focus:border-blue-500"
                         />
+                        <button
+                          type="submit"
+                          disabled={isConnectingAuth || !patInput.trim()}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          {isConnectingAuth ? <Loader2 size={12} className="animate-spin" /> : <Lock size={12} />}
+                          <span>Connect</span>
+                        </button>
                       </div>
-                      <button
-                        type="submit"
-                        disabled={isConnectingAuth || !patInput.trim()}
-                        className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-1.5"
-                      >
-                        {isConnectingAuth ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />}
-                        <span>Verify &amp; Connect Securely</span>
-                      </button>
                     </form>
                   )}
                 </div>
               </div>
 
-              {/* Pre-connect quick subdomain checker */}
-              <div className="p-4 rounded-xl bg-[#0F172A] border border-slate-800 space-y-2.5">
-                <h4 className="font-semibold text-white flex items-center gap-1.5">
-                  <Search size={13} className="text-sky-400" />
-                  Quick Subdomain Availability Check
-                </h4>
-                <div className="flex gap-2">
-                  <div className="flex-1 flex items-center bg-slate-950 border border-slate-700 rounded-lg px-2.5">
-                    <input
-                      type="text"
-                      value={projectSlug}
-                      onChange={(e) => {
-                        setProjectSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'));
-                        setSubdomainCheck(null);
-                      }}
-                      placeholder="my-cool-app"
-                      className="flex-1 bg-transparent py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none"
-                    />
-                    <span className="text-slate-500 font-mono text-[11px]">.vercel.app</span>
-                  </div>
+              {/* Compact Secondary Row: Quick Preview Link & Download HTML */}
+              {(onPublishPreview || onDownloadHtml) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {onPublishPreview && (
+                    <button
+                      type="button"
+                      disabled={isPublishingPreview}
+                      onClick={onPublishPreview}
+                      className="p-3.5 rounded-xl bg-[#0F172A] hover:bg-slate-800/80 border border-slate-800 text-left space-y-0.5 transition-colors disabled:opacity-60"
+                    >
+                      <div className="font-semibold text-white flex items-center gap-1.5">
+                        {isPublishingPreview ? (
+                          <Loader2 size={13} className="animate-spin text-blue-400" />
+                        ) : (
+                          <Globe size={13} className="text-blue-400" />
+                        )}
+                        <span>{publishedPreviewUrl ? 'Update Share Link' : 'Share Preview Link'}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Instant isolated preview link
+                      </p>
+                    </button>
+                  )}
+                  {onDownloadHtml && (
+                    <button
+                      type="button"
+                      onClick={onDownloadHtml}
+                      className="p-3.5 rounded-xl bg-[#0F172A] hover:bg-slate-800/80 border border-slate-800 text-left space-y-0.5 transition-colors"
+                    >
+                      <div className="font-semibold text-white flex items-center gap-1.5">
+                        <ExternalLink size={13} className="text-emerald-400" />
+                        <span>Download HTML</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Single offline-ready file
+                      </p>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {publishedPreviewUrl && (
+                <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
+                  <span className="flex-1 font-mono text-[11px] text-emerald-300 truncate">
+                    {publishedPreviewUrl}
+                  </span>
                   <button
                     type="button"
-                    disabled={isCheckingSubdomain}
-                    onClick={handleCheckSubdomain}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    onClick={() => copyText(publishedPreviewUrl, 'preview-url')}
+                    className="p-1 text-slate-400 hover:text-white"
+                    title="Copy URL"
                   >
-                    {isCheckingSubdomain ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
-                    <span>Check</span>
+                    {copiedKey === 'preview-url' ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                   </button>
-                </div>
-                {subdomainCheck && (
-                  <p
-                    className={`text-[11px] ${
-                      subdomainCheck.status === 'available' || subdomainCheck.status === 'owned'
-                        ? 'text-emerald-300'
-                        : subdomainCheck.status === 'taken' || subdomainCheck.status === 'invalid'
-                          ? 'text-amber-300'
-                          : 'text-slate-400'
-                    }`}
+                  <a
+                    href={publishedPreviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-semibold text-[11px] whitespace-nowrap"
                   >
-                    {subdomainCheck.message}
-                  </p>
-                )}
-              </div>
+                    Open
+                  </a>
+                </div>
+              )}
             </div>
           ) : activeTab === 'deploy' ? (
             /* DEPLOY & SUBDOMAIN TAB */
@@ -1088,6 +1148,42 @@ const VercelPanelModal: React.FC<VercelPanelModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {(onPublishPreview || onDownloadHtml) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {onPublishPreview && (
+                    <button
+                      type="button"
+                      disabled={isPublishingPreview}
+                      onClick={onPublishPreview}
+                      className="p-3 rounded-xl bg-[#0F172A] hover:bg-slate-800/80 border border-slate-800 text-left space-y-0.5 transition-colors disabled:opacity-60"
+                    >
+                      <div className="font-semibold text-white flex items-center gap-1.5">
+                        {isPublishingPreview ? (
+                          <Loader2 size={13} className="animate-spin text-blue-400" />
+                        ) : (
+                          <Globe size={13} className="text-blue-400" />
+                        )}
+                        <span>{publishedPreviewUrl ? 'Update Share Link' : 'Share Preview Link'}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">Instant isolated preview</p>
+                    </button>
+                  )}
+                  {onDownloadHtml && (
+                    <button
+                      type="button"
+                      onClick={onDownloadHtml}
+                      className="p-3 rounded-xl bg-[#0F172A] hover:bg-slate-800/80 border border-slate-800 text-left space-y-0.5 transition-colors"
+                    >
+                      <div className="font-semibold text-white flex items-center gap-1.5">
+                        <ExternalLink size={13} className="text-emerald-400" />
+                        <span>Download HTML</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">Single offline-ready file</p>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Active deployment / live URL card */}
               {(activeDeployment || liveUrlDisplay) && (

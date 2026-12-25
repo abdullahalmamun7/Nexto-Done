@@ -163,11 +163,9 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
   const [isVercelModalOpen, setIsVercelModalOpen] = useState<boolean>(false);
   const [vercelModalTab, setVercelModalTab] = useState<'deploy' | 'env' | 'domains' | 'account'>('deploy');
 
-  // Share / Publish modal state
-  const [isPublishModalOpen, setIsPublishModalOpen] = useState<boolean>(false);
+  // Share / Preview state (displayed inside unified Deploy modal)
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
-  const [copiedPublishUrl, setCopiedPublishUrl] = useState<boolean>(false);
 
   // Toast feedback
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -1131,34 +1129,15 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
             <span className="hidden xl:inline">ZIP</span>
           </button>
 
-          {/* Vercel Integration Button */}
+          {/* Unified Deploy Button (Vercel + Share Preview + Export HTML) */}
           <button
             type="button"
             onClick={() => {
               setVercelModalTab('deploy');
               setIsVercelModalOpen(true);
             }}
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              vercelAccount
-                ? 'bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-100'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-white'
-            }`}
-            title="Host on Vercel, check subdomain, manage env vars & domains"
-          >
-            <svg viewBox="0 0 76 65" fill="currentColor" className="w-3 h-3" aria-hidden="true">
-              <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
-            </svg>
-            <span className="hidden sm:inline">
-              {linkedVercel ? linkedVercel.name : 'Vercel'}
-            </span>
-          </button>
-
-          {/* Publish / Deploy */}
-          <button
-            type="button"
-            onClick={() => setIsPublishModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-            title="Publish shareable preview or deploy"
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="Deploy app to Vercel, share live preview, or export HTML"
           >
             <Rocket size={13} />
             <span className="hidden sm:inline">Deploy</span>
@@ -1618,126 +1597,14 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
               }}
               onUpdateWorkspaceFiles={(nextFiles) => setFiles(nextFiles)}
               onTriggerRefresh={() => setPreviewRefreshKey((k) => k + 1)}
-              onOpenPublishModal={() => setIsPublishModalOpen(true)}
+              onOpenPublishModal={() => {
+                setVercelModalTab('deploy');
+                setIsVercelModalOpen(true);
+              }}
             />
           </div>
         </div>
       </div>
-
-      {/* Share / Publish / Deploy Modal */}
-      {isPublishModalOpen && (
-        <div className="fixed inset-0 z-[130] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#0F172A] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-xs">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Globe size={16} className="text-blue-400" />
-                <h2 className="text-sm font-bold text-white">Share & Deploy Project</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsPublishModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-white rounded"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-semibold text-white">Sandboxed Share Link</h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Creates an isolated live preview link for "{projectName}"
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isPublishing}
-                    onClick={handlePublishLive}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    {isPublishing ? <Loader2 size={13} className="animate-spin" /> : <Rocket size={13} />}
-                    <span>{publishedUrl ? 'Republish' : 'Publish'}</span>
-                  </button>
-                </div>
-
-                {publishedUrl && (
-                  <div className="pt-2 border-t border-slate-800 space-y-2">
-                    <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
-                      <input
-                        type="text"
-                        readOnly
-                        value={publishedUrl}
-                        className="flex-1 bg-transparent text-slate-200 font-mono text-[11px] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(publishedUrl).catch(() => {});
-                          setCopiedPublishUrl(true);
-                          setTimeout(() => setCopiedPublishUrl(false), 1800);
-                        }}
-                        className="p-1 text-slate-400 hover:text-white"
-                        title="Copy URL"
-                      >
-                        {copiedPublishUrl ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-                      </button>
-                    </div>
-                    <a
-                      href={publishedUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <ExternalLink size={13} />
-                      <span>Open Live Preview in New Tab</span>
-                    </a>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleDownloadStandaloneHtml}
-                  className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
-                >
-                  <div className="font-semibold text-white flex items-center gap-1.5">
-                    <Download size={13} className="text-emerald-400" />
-                    <span>Standalone HTML</span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Single offline-ready HTML file
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPublishModalOpen(false);
-                    setVercelModalTab('deploy');
-                    setIsVercelModalOpen(true);
-                  }}
-                  className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left space-y-1 transition-colors"
-                >
-                  <div className="font-semibold text-white flex items-center gap-1.5">
-                    <svg viewBox="0 0 76 65" fill="currentColor" className="w-3 h-3 text-white" aria-hidden="true">
-                      <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
-                    </svg>
-                    <span>Host on Vercel</span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 truncate">
-                    {linkedVercel
-                      ? `${linkedVercel.name}.vercel.app`
-                      : 'Subdomain check, env vars & domains'}
-                  </p>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* GitHub Sync Modal */}
       <GitHubPanelModal
@@ -1762,7 +1629,7 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         onNotify={notify}
       />
 
-      {/* Vercel Hosting, Subdomain Checker, Env Vars & Domains Modal */}
+      {/* Unified Deploy Modal (Share Preview + Export HTML + Vercel Hosting/Env/Domains) */}
       <VercelPanelModal
         isOpen={isVercelModalOpen}
         initialTab={vercelModalTab}
@@ -1774,6 +1641,10 @@ const NextoCodeIDE: React.FC<NextoCodeIDEProps> = ({ isOpen, onClose, brightness
         workspaceName={projectName}
         files={files}
         onNotify={notify}
+        isPublishingPreview={isPublishing}
+        publishedPreviewUrl={publishedUrl}
+        onPublishPreview={handlePublishLive}
+        onDownloadHtml={handleDownloadStandaloneHtml}
       />
     </div>
   );

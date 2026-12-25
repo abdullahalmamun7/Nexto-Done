@@ -52,16 +52,32 @@ interface RawBodyRequest extends Request {
   rawBody?: Buffer;
 }
 
+function readEnvCaseInsensitive(keys: string[]): string {
+  for (const key of keys) {
+    const direct = process.env[key];
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  }
+  const normalizedTargets = new Set(keys.map((k) => k.toLowerCase().replace(/[-_]/g, '')));
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!v) continue;
+    const norm = k.toLowerCase().replace(/[-_]/g, '');
+    if (normalizedTargets.has(norm) && v.trim()) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
 function getVercelClientId(): string {
-  return (process.env.VERCEL_CLIENT_ID || '').trim();
+  return readEnvCaseInsensitive(['VERCEL_CLIENT_ID', 'VERCEL_OAUTH_CLIENT_ID']);
 }
 
 function getVercelClientSecret(): string {
-  return (process.env.VERCEL_CLIENT_SECRET || '').trim();
+  return readEnvCaseInsensitive(['VERCEL_CLIENT_SECRET', 'VERCEL_OAUTH_CLIENT_SECRET']);
 }
 
 function getVercelIntegrationSlug(): string {
-  return (process.env.VERCEL_INTEGRATION_SLUG || '').trim();
+  return readEnvCaseInsensitive(['VERCEL_INTEGRATION_SLUG', 'VERCEL_APP_SLUG']);
 }
 
 function getCustomBaseDomain(): string {
@@ -364,7 +380,8 @@ export function registerVercelRoutes(app: Express) {
     res.json({
       clientId,
       slug,
-      oauthReady: Boolean(clientId && clientSecret && slug),
+      oauthReady: Boolean(clientId && clientSecret),
+      oauthMode: slug ? 'integration' : clientId && clientSecret ? 'oauth' : 'none',
       callbackUrl,
       webhookUrl: `${base}/api/vercel/webhook`,
       configureUrl: `${base}/vercel/configure`,
@@ -378,11 +395,11 @@ export function registerVercelRoutes(app: Express) {
     const clientSecret = getVercelClientSecret();
     const slug = getVercelIntegrationSlug();
 
-    if (!clientId || !clientSecret || !slug) {
+    if (!clientId || !clientSecret) {
       res.status(400).json({
         error: 'VERCEL_OAUTH_NOT_CONFIGURED',
         message:
-          'Vercel OAuth is not configured on this server yet. Add VERCEL_CLIENT_ID, VERCEL_CLIENT_SECRET, and VERCEL_INTEGRATION_SLUG in Environment Variables, or connect using your Personal Access Token below.',
+          'Vercel OAuth is not configured on this server yet. Please add VERCEL_CLIENT_ID and VERCEL_CLIENT_SECRET in your server Environment Variables.',
       });
       return;
     }
@@ -399,8 +416,18 @@ export function registerVercelRoutes(app: Express) {
       openerOrigin,
     });
 
-    const installUrl = `https://vercel.com/integrations/${encodeURIComponent(slug)}/new?state=${encodeURIComponent(state)}`;
-    res.json({ url: installUrl, redirectUri });
+    // If VERCEL_INTEGRATION_SLUG is set, use the Marketplace Integration install flow.
+    // Otherwise use Vercel's standard OAuth 2.0 authorize endpoint directly with client_id.
+    const authUrl = slug
+      ? `https://vercel.com/integrations/${encodeURIComponent(slug)}/new?state=${encodeURIComponent(state)}`
+      : `https://vercel.com/oauth/authorize?${new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: 'code',
+          state,
+        }).toString()}`;
+
+    res.json({ url: authUrl, redirectUri, mode: slug ? 'integration' : 'oauth' });
   });
 
   const oauthCallbackHandler = async (req: Request, res: Response) => {
